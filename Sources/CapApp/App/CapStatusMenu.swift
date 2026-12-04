@@ -1,0 +1,164 @@
+import AppKit
+import Observation
+
+@MainActor
+final class CapStatusMenu: NSObject, NSMenuDelegate {
+    private let model: WorkspaceModel
+    private let windows: CapWindows
+    private let menu = NSMenu()
+    private var statusItem: NSStatusItem?
+
+    init(model: WorkspaceModel, windows: CapWindows) {
+        self.model = model
+        self.windows = windows
+    }
+
+    func install() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.autosaveName = "Cap"
+        item.isVisible = true
+        item.menu = menu
+        menu.autoenablesItems = false
+        menu.delegate = self
+        statusItem = item
+        menuNeedsUpdate(menu)
+        refreshButton()
+    }
+
+    var isIconVisible: Bool? {
+        guard NSMenu.menuBarVisible() else { return nil }
+        guard let window = statusItem?.button?.window else { return false }
+        return NSScreen.screens.contains { $0.frame.intersects(window.frame) }
+            && window.occlusionState.contains(.visible)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        model.refreshPermission()
+        menu.removeAllItems()
+
+        if model.phase.busy {
+            heading(model.phase.title)
+            action("Cancel Analysis", handler: model.cancel)
+            menu.addItem(.separator())
+        } else if model.phase == .reviewing {
+            action("Review Capture…") { [weak self] in self?.windows.showWorkspace() }
+            menu.addItem(.separator())
+        } else if let error = model.error {
+            heading(error)
+            if model.needsCapturePermission {
+                action("Review Screen Recording…") { [weak self] in self?.windows.showSetup(at: .permissions) }
+            } else {
+                action("Review Models…") { [weak self] in self?.windows.showSettings(at: .ai) }
+            }
+            menu.addItem(.separator())
+        } else if let answer = model.answer {
+            let title = model.isSampleAnswer ? "Sample Answer" : "Current Answer"
+            heading(model.answerPreview(limit: 48).map { title + "  " + $0 } ?? title)
+            action("Read Full Answer") { [weak self] in self?.windows.showAnswer(answer) }
+            if answer != model.lastAnswer {
+                action("Copy Answer", enabled: !answer.clipboardText.isEmpty, handler: model.copyAnswer)
+            }
+            if answer.requiresReview { heading("Review needed") }
+            if model.captureDraft != nil { action("Edit Capture & Retry…", handler: model.editCapture) }
+            menu.addItem(.separator())
+        }
+
+        if let last = model.lastAnswer {
+            let item = action("Show Last Answer", handler: model.showLastAnswer)
+            if model.lastAnswerShortcutAvailable {
+                let shortcut = CaptureShortcut.lastAnswer
+                item.keyEquivalent = shortcut.key
+                item.keyEquivalentModifierMask = shortcut.menuModifiers
+            }
+            action(model.didCopy(last) ? "Copy Last Answer Again" : "Copy Last Answer",
+                   enabled: !last.clipboardText.isEmpty, handler: model.copyLastAnswer)
+            if model.didCopy(last) { heading("Copied") }
+            if !model.canRestoreClipboard { menu.addItem(.separator()) }
+        }
+        if model.canRestoreClipboard {
+            action("Restore Previous Clipboard", handler: model.restoreClipboard)
+            menu.addItem(.separator())
+        }
+
+        for mode in CaptureMode.menuOrder {
+            let item = action(mode.title, enabled: !model.phase.busy) { [weak self] in self?.model.capture(mode) }
+            let shortcut = model.shortcut(for: mode)
+            item.keyEquivalent = shortcut.key
+            item.keyEquivalentModifierMask = shortcut.menuModifiers
+        }
+        if !model.screenAuthorized {
+            action("Enable Screen Recording…") { [weak self] in self?.windows.showSetup(at: .permissions) }
+        }
+        menu.addItem(.separator())
+
+        action("Ask a Question…") { [weak self] in self?.windows.showWorkspace() }
+        action("Open Question Image…", key: "o") { [weak self] in self?.windows.openImage() }
+        menu.addItem(.separator())
+
+        action("Settings…", key: ",") { [weak self] in self?.windows.showSettings() }
+        let help = NSMenu()
+        help.autoenablesItems = false
+        action("How Cap Works", in: help) { [weak self] in self?.windows.showSettings(at: .guide) }
+        action("Practice Question", in: help) { [weak self] in self?.windows.showSetup(at: .practice) }
+        action("Fix Permissions", in: help) { [weak self] in self?.windows.showSetup(at: .permissions) }
+        let helpItem = NSMenuItem(title: "Help", action: nil, keyEquivalent: "")
+        helpItem.submenu = help
+        menu.addItem(helpItem)
+        menu.addItem(.separator())
+        action("Quit Cap", key: "q") { NSApp.terminate(nil) }
+    }
+
+    private func refreshButton() {
+        withObservationTracking {
+            let symbol = model.menuIcon
+            let preview = model.menuBarPreview
+            let status = if model.phase.busy || model.phase == .failed || model.phase == .reviewing {
+                model.phase.title
+            } else if model.phase == .done, model.answer?.requiresReview == true {
+                "Review answer"
+            } else {
+                preview
+            }
+            if let button = statusItem?.button {
+                let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Cap")
+                image?.isTemplate = true
+                button.image = image
+                button.imagePosition = .imageLeft
+                button.title = preview.map { " " + $0 } ?? ""
+                button.toolTip = status.map { "Cap · " + $0 } ?? "Cap"
+                button.setAccessibilityLabel(button.toolTip)
+            }
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.refreshButton() }
+        }
+    }
+
+    private func heading(_ title: String) {
+        let line = title.replacingOccurrences(of: "\n", with: " ")
+        let short = line.count > 70 ? String(line.prefix(69)) + "…" : line
+        let item = NSMenuItem(title: short, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        menu.addItem(item)
+    }
+
+    @discardableResult
+    private func action(_ title: String, in targetMenu: NSMenu? = nil, key: String = "",
+                        enabled: Bool = true, handler: @escaping () -> Void) -> NSMenuItem {
+        let item = ActionItem(title: title, action: #selector(ActionItem.run), keyEquivalent: key)
+        item.handler = handler
+        item.target = item
+        item.isEnabled = enabled
+        (targetMenu ?? menu).addItem(item)
+        return item
+    }
+}
+
+@MainActor
+private final class ActionItem: NSMenuItem {
+    var handler: (() -> Void)?
+
+    @objc func run() {
+        // Leave menu tracking before showing a window or starting a screen capture.
+        Task { @MainActor in handler?() }
+    }
+}

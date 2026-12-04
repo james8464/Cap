@@ -1,0 +1,95 @@
+import AppKit
+import UserNotifications
+
+@main
+enum CapApp {
+    @MainActor
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = CapDelegate()
+        app.delegate = delegate
+        app.run()
+        withExtendedLifetime(delegate) {}
+    }
+}
+
+@MainActor
+private final class CapDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    private let model = WorkspaceModel()
+    private lazy var windows = CapWindows(model: model)
+    private lazy var status = CapStatusMenu(model: model, windows: windows)
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        UNUserNotificationCenter.current().delegate = self
+        NSApp.mainMenu = makeMainMenu()
+        status.install()
+        model.onReveal = { [weak self] in
+            guard let self else { return }
+            if self.model.needsCapturePermission { self.windows.showSetup(at: .permissions) }
+            else if self.model.preferences.resultWindow || self.status.isIconVisible == false {
+                self.windows.showFloatingAnswer()
+            }
+        }
+        model.onReview = { [weak self] in self?.windows.showWorkspace() }
+        model.onShowLastAnswer = { [weak self] answer in self?.windows.showAnswer(answer) }
+        model.onPracticeShortcut = { [weak self] in self?.windows.runSetupPractice() ?? false }
+        Task { await model.start() }
+        if !model.preferences.completedSetup { windows.showSetup(at: .welcome) }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completion: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
+    ) {
+        completion([.banner, .list])
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag else { return true }
+        if model.preferences.completedSetup { windows.showSettings() }
+        else { windows.showSetup(at: .welcome) }
+        return false
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        model.refreshPermission()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model.finish()
+    }
+
+    @objc private func openSettings() { windows.showSettings() }
+    @objc private func openImage() { windows.openImage() }
+
+    private func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let app = NSMenu(title: "Cap")
+        let settings = app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        let image = app.addItem(withTitle: "Open Question Image…", action: #selector(openImage), keyEquivalent: "o")
+        image.target = self
+        app.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Quit Cap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = app
+        main.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        return main
+    }
+}

@@ -1,0 +1,18 @@
+# Cap privacy
+
+## Capture and model processing
+
+Cap takes an image-only screenshot when you invoke a capture command. macOS controls Screen Recording access. The optional Accessibility dropdown reader reads the expanded options from the active app during pointer capture or when you run its test.
+
+Cap keeps screenshot data in memory while it prepares the question or displays its source. Screen text recognition uses Apple Vision on your Mac. By default, Cap requests answers from a model running in local Ollama. General screen questions can include the recognized text, the screenshot if enabled and supported by the model, and any dropdown choices or instructions you provide.
+
+When you choose a remote endpoint in Models, Cap asks you to review each screen capture or imported image before sending its text, dropdown choices, instructions, or image. You can edit the recognized text, crop the image, or exclude it. A typed question goes to the currently selected endpoint when you submit it. The optional connection test sends a synthetic question and, when enabled, a generated test image. Your provider’s policies and account terms apply to requests.
+
+## Data on your Mac
+
+- Cap stores preferences and endpoint settings in macOS preferences. It stores endpoint API keys in your Mac’s Keychain.
+- Answer history is off initially. When enabled, Cap keeps up to 50 answers locally with a short text preview of each question. **Settings → History → Clear History** deletes those entries.
+- Auto-copy and answer notifications follow your settings. Answer text can appear on the clipboard, in the menu bar, or in system notifications. **Restore Previous Clipboard** works while Cap still owns the clipboard contents.
+- Cap has no account, analytics service, or developer-operated inference server. Local diagnostic logs record operational events.
+
+You can withdraw Screen Recording, Accessibility, and notification permissions in macOS System Settings.

@@ -1,0 +1,13 @@
+.build/
+dist/
+.swiftpm/
+.DS_Store
+evidence/
+BLINK-*.md
+CAP-RUNTIME-VERIFICATION.md
+CAP-UI-REVIEW.md
+CAP-FEATURE-AUDIT.md
+Assets/Interface/
+.env
+.env.*
+*.p12

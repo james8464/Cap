@@ -1,0 +1,733 @@
+import AppKit
+import ApplicationServices
+import CapCore
+import CryptoKit
+import Observation
+import OSLog
+
+@MainActor
+@Observable
+final class WorkspaceModel {
+    enum Phase: Equatable {
+        case idle, selecting, capturing, reading, reviewing, analyzing, done, failed
+
+        var title: String {
+            switch self {
+            case .idle: "Ready"
+            case .selecting: "Select a region"
+            case .capturing: "Capturing"
+            case .reading: "Reading image"
+            case .reviewing: "Review capture"
+            case .analyzing: "Analyzing"
+            case .done: "Answer ready"
+            case .failed: "Action needed"
+            }
+        }
+
+        var busy: Bool { [.selecting, .capturing, .reading, .analyzing].contains(self) }
+    }
+
+    let preferences: Preferences
+    var question = ""
+    var hint = ""
+    var recognizedText = ""
+    var currentImage: CGImage?
+    var reviewText = ""
+    var reviewIncludesImage = false
+    private(set) var captureDraft: CaptureDraft?
+    var answer: Answer?
+    var history: [HistoryEntry]
+    var phase: Phase = .idle
+    var error: String?
+    var needsCapturePermission = false
+    var feedbackNotice: String?
+    var pulseTestStatus: String?
+    var dropdownTestStatus: String?
+    var models: [LocalModel] = []
+    var connectionError: String?
+    var connecting = false
+    var screenAuthorized = CaptureService.authorized
+    var shortcutConflicts: [CaptureMode] = []
+    private var copiedAnswer: Answer?
+    var hasCopied: Bool {
+        canRestoreClipboard && answer == copiedAnswer
+    }
+    var canRestoreClipboard: Bool {
+        copiedAnswer != nil && feedback.clipboard.canRestoreClipboard
+    }
+    var isSampleAnswer = false
+    var onReveal: (() -> Void)?
+    var onReview: (() -> Void)?
+    var onShowLastAnswer: ((Answer) -> Void)?
+    var onPracticeShortcut: (() -> Bool)?
+    private(set) var lastAnswer: Answer?
+    private(set) var lastAnswerShortcutAvailable = false
+
+    @ObservationIgnored private let endpointClient = EndpointClient()
+    @ObservationIgnored private let ollama = Ollama()
+    @ObservationIgnored private let captureService = CaptureService()
+    @ObservationIgnored private let picker = RegionPicker()
+    @ObservationIgnored private let hotKeys = HotKeys()
+    @ObservationIgnored private let feedback = AnswerFeedback()
+    @ObservationIgnored private let historyStore = HistoryStore()
+    @ObservationIgnored private let logger = Logger(subsystem: "app.localcap.Cap", category: "workflow")
+    @ObservationIgnored private var currentJob: Task<Void, Never>?
+    @ObservationIgnored private var dropdownTest: Task<Void, Never>?
+    @ObservationIgnored private var jobID: UUID?
+    @ObservationIgnored private var activationObserver: NSObjectProtocol?
+    @ObservationIgnored private var lastOtherPID: pid_t?
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var lastModelAnswer: (key: AnswerKey, answer: Answer)?
+
+    init(preferences: Preferences? = nil) {
+        self.preferences = preferences ?? Preferences()
+        history = historyStore.load()
+        lastAnswer = history.first?.answer
+    }
+
+    var selectedModel: LocalModel? {
+        preferences.model.isEmpty ? models.first : models.first(where: { $0.name == preferences.model })
+    }
+
+    var selectedEndpoint: EndpointProfile? {
+        preferences.endpoints.first { $0.id.uuidString == preferences.endpointID }
+    }
+
+    var providerLabel: String {
+        if let selectedEndpoint { return selectedEndpoint.name }
+        return selectedModel?.name ?? "Local Ollama"
+    }
+
+    func saveEndpoint(_ profile: EndpointProfile, newKey: String) throws {
+        _ = try profile.validatedURL()
+        let previous = preferences.endpoints.first { $0.id == profile.id }
+        if profile.auth != .none {
+            if !newKey.isEmpty {
+                try EndpointKeys.write(newKey, for: profile)
+            } else if try EndpointKeys.read(for: profile) == nil {
+                throw EndpointError.missingKey
+            }
+        }
+        if let previous, !EndpointKeys.sameScope(previous, profile) {
+            do {
+                try EndpointKeys.remove(for: previous)
+            } catch {
+                if profile.auth != .none, !newKey.isEmpty { try? EndpointKeys.remove(for: profile) }
+                throw error
+            }
+        }
+        if let index = preferences.endpoints.firstIndex(where: { $0.id == profile.id }) {
+            preferences.endpoints[index] = profile
+        } else {
+            preferences.endpoints.append(profile)
+        }
+        preferences.endpointID = profile.id.uuidString
+        lastModelAnswer = nil
+    }
+
+    func deleteEndpoint(_ profile: EndpointProfile) throws {
+        try EndpointKeys.remove(for: profile)
+        preferences.endpoints.removeAll { $0.id == profile.id }
+        if preferences.endpointID == profile.id.uuidString { preferences.endpointID = "" }
+        lastModelAnswer = nil
+    }
+
+    var menuIcon: String {
+        if phase.busy { return "ellipsis.bubble" }
+        if phase == .failed || phase == .reviewing { return "exclamationmark.bubble" }
+        if phase == .done, answer?.requiresReview == true { return "exclamationmark.bubble" }
+        return "text.bubble"
+    }
+
+    var menuBarPreview: String? {
+        guard preferences.menuBarAnswer, phase == .done, let answer,
+              !answer.requiresReview else { return nil }
+        if let text = answer.menuBarText, let line = text.split(whereSeparator: \.isNewline).first, !line.isEmpty {
+            return line.count > 28 ? String(line.prefix(27)) + "…" : String(line)
+        }
+        return answerPreview(limit: 28)
+    }
+
+    func answerPreview(limit: Int, for previous: Answer? = nil) -> String? {
+        guard let answer = previous ?? answer else { return nil }
+        let value = answer.choices.isEmpty
+            ? (answer.summary.isEmpty ? answer.explanation : answer.summary)
+            : answer.choices.joined(separator: ", ")
+        guard let line = value.split(whereSeparator: \.isNewline).first else { return nil }
+        return line.count > limit ? String(line.prefix(limit - 1)) + "…" : String(line)
+    }
+
+    func start() async {
+        guard !started else { return }
+        started = true
+        rememberFrontmostApplication()
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let process = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            let pid = process.processIdentifier
+            Task { @MainActor in
+                guard pid != ProcessInfo.processInfo.processIdentifier else { return }
+                self?.lastOtherPID = pid
+            }
+        }
+        registerShortcuts()
+        await reconnect()
+    }
+
+    func shortcut(for mode: CaptureMode) -> CaptureShortcut {
+        preferences.shortcuts[mode] ?? .standard(for: mode)
+    }
+
+    func pauseShortcuts() {
+        hotKeys.stop()
+    }
+
+    @discardableResult
+    func registerShortcuts(overrides: [CaptureMode: CaptureShortcut]? = nil) -> [CaptureMode] {
+        let conflicted = hotKeys.register(overrides: overrides ?? preferences.shortcuts, capture: { [weak self] mode in
+            self?.capture(mode)
+        }, showLast: { [weak self] in self?.showLastAnswer() })
+        lastAnswerShortcutAvailable = hotKeys.lastAnswerRegistered
+        shortcutConflicts = conflicted
+        return conflicted
+    }
+
+    func editShortcut(_ mode: CaptureMode, to selection: CaptureShortcut?) -> Bool {
+        let replacement = selection ?? .standard(for: mode)
+        guard replacement.code != CaptureShortcut.lastAnswer.code ||
+                replacement.modifiers != CaptureShortcut.lastAnswer.modifiers else { return false }
+        guard !CaptureMode.allCases.contains(where: {
+            $0 != mode && shortcut(for: $0).code == replacement.code && shortcut(for: $0).modifiers == replacement.modifiers
+        }) else { return false }
+
+        var proposed = preferences.shortcuts
+        proposed[mode] = selection == .standard(for: mode) ? nil : selection
+        let conflicts = registerShortcuts(overrides: proposed)
+        if conflicts.contains(mode) {
+            registerShortcuts()
+            return false
+        }
+        preferences.shortcuts = proposed
+        return true
+    }
+
+    func reconnect() async {
+        guard !connecting else { return }
+        connecting = true
+        lastModelAnswer = nil
+        defer { connecting = false }
+        do {
+            models = try await ollama.models()
+            connectionError = models.isEmpty ? InferenceError.noLocalModels.localizedDescription : nil
+        } catch {
+            models = []
+            connectionError = error.localizedDescription
+        }
+    }
+
+    func refreshPermission() {
+        screenAuthorized = CaptureService.authorized
+    }
+
+    func capture(_ mode: CaptureMode, revealFailure: Bool = true, replacing previous: CaptureDraft? = nil,
+                 onCancellation: (() -> Void)? = nil) {
+        if mode == .pointer, onPracticeShortcut?() == true { return }
+        refreshPermission()
+        let preferredPID = NSWorkspace.shared.frontmostApplication.flatMap { app in
+            app.processIdentifier == ProcessInfo.processInfo.processIdentifier ? lastOtherPID : app.processIdentifier
+        }
+        guard !phase.busy else { return }
+        guard screenAuthorized else {
+            clearWorkspace()
+            feedback.stopPulse()
+            fail(CaptureError.permission)
+            if revealFailure { onReveal?() }
+            return
+        }
+        submit(initial: mode == .region ? .selecting : .capturing, reveal: true, revealFailure: revealFailure,
+               source: .screen, replacing: previous, onCancellation: onCancellation) { [self] in
+            var region: ScreenRegion?
+            if mode == .region {
+                guard let selected = await picker.choose() else { throw CancellationError() }
+                region = selected
+                try await Task.sleep(for: .milliseconds(90))
+            }
+            phase = .capturing
+            let dropdownPID = mode == .pointer && preferences.dropdowns ? preferredPID : nil
+            async let dropdownChoices = Self.readDropdownOptions(processID: dropdownPID)
+            let image = try await captureService.capture(mode, region: region, preferredPID: preferredPID)
+            let choices = await dropdownChoices
+            if dropdownPID != nil {
+                logger.info("Dropdown capture found \(choices.count, privacy: .public) enabled options.")
+            }
+            return try await self.prepare(image: image, choices: choices, pointer: mode == .pointer,
+                                          hint: previous?.input.hint)
+        }
+    }
+
+    func useImage(_ url: URL) {
+        submit(initial: .reading, reveal: true, source: .file) { [self] in
+            let image = try await Self.background { try ImageReader.load(url) }
+            return try await self.prepare(image: image)
+        }
+    }
+
+    func showSampleAnswer() {
+        guard !phase.busy else { return }
+        clearWorkspace()
+        recognizedText = "Which is the largest ocean on Earth?"
+        let sample = Answer(summary: "Pacific Ocean",
+                            explanation: "The Pacific Ocean covers about a third of Earth’s surface.",
+                            choices: ["B"], model: "Cap Practice", confidence: 1, kind: .multipleChoice)
+        answer = sample
+        isSampleAnswer = true
+        phase = .done
+        presentPulses(sample)
+    }
+
+    func testAnswerSound() {
+        feedback.playSound()
+    }
+
+    func testAnswerNotification() {
+        feedback.notify(title: "Cap test notification", message: "Notifications are working for Cap.")
+    }
+
+    func testEndpoint(_ profile: EndpointProfile, newKey: String) async throws -> EndpointVerification {
+        let key = profile.auth == .none ? nil : (newKey.isEmpty ? try EndpointKeys.read(for: profile) : newKey)
+        return try await endpointClient.verify(profile: profile, key: key)
+    }
+
+    func testDropdownReader() {
+        guard AXIsProcessTrusted() else {
+            dropdownTestStatus = "Allow Accessibility access for Cap in System Settings."
+            return
+        }
+        dropdownTest?.cancel()
+        dropdownTestStatus = "Switch to another app and open a dropdown within 8 seconds."
+        dropdownTest = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            guard let self,
+                  let app = NSWorkspace.shared.frontmostApplication,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+                self?.dropdownTestStatus = "Switch to the app with the dropdown before the test runs."
+                return
+            }
+            let options = await Self.readDropdownOptions(processID: app.processIdentifier)
+            guard !Task.isCancelled else { return }
+            self.dropdownTestStatus = switch options.count {
+            case 0: "Cap couldn’t find an open dropdown."
+            case 1: "Cap read 1 available option."
+            default: "Cap read \(options.count) available options."
+            }
+            self.logger.info("Accessibility dropdown test found \(options.count, privacy: .public) enabled options.")
+        }
+    }
+
+    func checkPulseHardware() {
+        pulseTestStatus = feedback.checkPulseHardware() ? "Caps Lock light is available." : "This keyboard has no light Cap can blink."
+    }
+
+    func testPulses() {
+        feedback.stopPulse()
+        pulseTestStatus = "Blinking twice…"
+        playPulses([2]) { [weak self] result in
+            self?.pulseTestStatus = switch result {
+            case .verified: "Two blinks verified. The previous Caps Lock state was restored."
+            case .unavailable: "The Caps Lock light could not be controlled."
+            case .interrupted: "The blink test stopped."
+            }
+        }
+    }
+
+    private func playPulses(_ counts: [Int], completion: @escaping (AnswerFeedback.PulseResult) -> Void) {
+        feedback.pulse(counts, onMilliseconds: Int(preferences.pulseOn),
+                       offMilliseconds: Int(preferences.pulseOff), completion: completion)
+    }
+
+    private func presentPulses(_ answer: Answer) {
+        guard preferences.pulses else { return }
+        playPulses(answer.capsLockPulses) { [weak self] result in
+            if case .unavailable = result {
+                self?.feedbackNotice = "The Caps Lock indicator is unavailable on this keyboard."
+            }
+        }
+    }
+
+    func ask() {
+        let text = question
+        let hint = hint
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        submit(initial: .analyzing, reveal: false) {
+            Question(text: text, hint: hint)
+        }
+    }
+
+    func cancel() {
+        if phase == .reviewing {
+            clearWorkspace()
+            phase = .idle
+            return
+        }
+        let wasBusy = phase.busy
+        jobID = nil
+        currentJob?.cancel()
+        currentJob = nil
+        picker.finish(nil)
+        feedback.stopPulse()
+        if wasBusy {
+            phase = .idle
+            error = nil
+        }
+    }
+
+    func finish() {
+        dropdownTest?.cancel()
+        cancel()
+        hotKeys.stop()
+        if let activationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
+        }
+    }
+
+    func show(_ item: HistoryEntry) {
+        guard !phase.busy else { return }
+        clearWorkspace()
+        recognizedText = item.source
+        answer = item.answer
+        phase = .done
+    }
+
+    func showLastAnswer() {
+        if let lastAnswer { onShowLastAnswer?(lastAnswer) }
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        historyStore.save(history)
+    }
+
+    func copyAnswer() {
+        guard let answer else { return }
+        copy(answer)
+    }
+
+    func copyLastAnswer() {
+        if let lastAnswer { copy(lastAnswer) }
+    }
+
+    func didCopy(_ answer: Answer) -> Bool {
+        canRestoreClipboard && answer == copiedAnswer
+    }
+
+    func copy(_ answer: Answer) {
+        guard !answer.clipboardText.isEmpty else { return }
+        feedback.clipboard.copy(answer.clipboardText)
+        copiedAnswer = answer
+    }
+
+    func restoreClipboard() {
+        feedback.clipboard.restoreClipboard()
+        copiedAnswer = nil
+    }
+
+    func editCapture() {
+        guard let draft = captureDraft, !phase.busy else { return }
+        reviewText = draft.input.text
+        reviewIncludesImage = draft.sendsImage && draft.includeImage
+        phase = .reviewing
+        onReview?()
+    }
+
+    func reselectCapture() {
+        guard phase == .reviewing, let draft = captureDraft, draft.source == .screen else { return }
+        let image = currentImage
+        let text = reviewText
+        let includeImage = reviewIncludesImage
+        capture(.region, replacing: draft, onCancellation: { [weak self] in
+            guard let self else { return }
+            captureDraft = draft
+            currentImage = image
+            reviewText = text
+            reviewIncludesImage = includeImage
+            phase = .reviewing
+            onReview?()
+        })
+    }
+
+    func cropCapture(to fractions: CGRect) {
+        guard phase == .reviewing, let draft = captureDraft, let image = currentImage else { return }
+        let pixels = CGRect(x: fractions.minX * CGFloat(image.width), y: fractions.minY * CGFloat(image.height),
+                            width: fractions.width * CGFloat(image.width), height: fractions.height * CGFloat(image.height))
+        guard let cropped = image.cropping(to: pixels.integral), cropped.width >= 12, cropped.height >= 12 else { return }
+        phase = .reading
+        runJob(revealFailure: false) { [self] id in
+            let input = try await prepare(image: cropped, choices: draft.input.choices,
+                                          pointer: !draft.input.choices.isEmpty, hint: draft.input.hint)
+            try Task.checkCancellation()
+            guard jobID == id else { return }
+            captureDraft = CaptureDraft(input: input, endpoint: draft.endpoint, deep: draft.deep, source: draft.source,
+                                        mayBeClipped: false, includeImage: draft.includeImage)
+            recognizedText = input.text
+            reviewText = input.text
+            reviewIncludesImage = reviewIncludesImage && input.image != nil
+            phase = .reviewing
+        }
+    }
+
+    var reviewedQuestion: Question? {
+        guard let draft = captureDraft else { return nil }
+        return Question(text: reviewText, image: reviewIncludesImage ? draft.input.image : nil,
+                        choices: draft.input.choices, hint: draft.input.hint, pointerContext: draft.input.pointerContext)
+    }
+
+    func answerReviewedCapture() {
+        guard phase == .reviewing, let draft = captureDraft, let input = reviewedQuestion,
+              input.hasInput(includesImage: draft.endpoint?.acceptsImages != false) else { return }
+        let source = Question(text: input.text, image: draft.input.image, choices: input.choices, hint: input.hint,
+                              pointerContext: input.pointerContext)
+        captureDraft = CaptureDraft(input: source, endpoint: draft.endpoint, deep: draft.deep, source: draft.source,
+                                    mayBeClipped: false, includeImage: reviewIncludesImage)
+        phase = .analyzing
+        error = nil
+        answer = nil
+        runJob(revealFailure: false) { [self] id in
+            try await analyze(input, endpoint: draft.endpoint, deep: draft.deep, id: id)
+        }
+    }
+
+    private func submit(initial: Phase, reveal: Bool, revealFailure: Bool = true, source: CaptureSource? = nil,
+                        replacing previous: CaptureDraft? = nil,
+                        onCancellation: (() -> Void)? = nil,
+                        operation: @escaping @MainActor () async throws -> Question) {
+        guard !phase.busy else { return }
+        clearWorkspace()
+        feedback.stopPulse()
+        phase = initial
+        let deep = previous?.deep ?? preferences.deep
+        let endpoint = previous == nil ? selectedEndpoint : previous?.endpoint
+        runJob(revealFailure: reveal && revealFailure, onCancellation: onCancellation) { [self] id in
+            let input = try await operation()
+            try Task.checkCancellation()
+            guard jobID == id else { return }
+            recognizedText = input.text
+            if let source {
+                let draft = CaptureDraft(input: input, endpoint: endpoint, deep: deep, source: source,
+                                         mayBeClipped: mayBeClipped)
+                captureDraft = draft
+                if previous != nil || draft.requiresReview || preferences.reviewCaptures ||
+                    !input.hasInput(includesImage: endpoint?.acceptsImages != false) {
+                    // This is a new capture, so the job still owns the transition to review.
+                    reviewText = draft.input.text
+                    reviewIncludesImage = draft.sendsImage
+                    phase = .reviewing
+                    onReview?()
+                    return
+                }
+            }
+            phase = .analyzing
+            if reveal { onReveal?() }
+            try await analyze(input, endpoint: endpoint, deep: deep, id: id)
+        }
+    }
+
+    private func runJob(revealFailure: Bool, onCancellation: (() -> Void)? = nil,
+                        operation: @escaping @MainActor (UUID) async throws -> Void) {
+        let id = UUID()
+        jobID = id
+        currentJob = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.jobID == id { self.currentJob = nil; self.jobID = nil }
+            }
+            do {
+                try await operation(id)
+            } catch is CancellationError {
+                if self.jobID == id {
+                    self.phase = .idle
+                    onCancellation?()
+                }
+            } catch {
+                guard self.jobID == id else { return }
+                self.fail(error)
+                if revealFailure { self.onReveal?() }
+            }
+        }
+    }
+
+    private func analyze(_ input: Question, endpoint: EndpointProfile?, deep: Bool, id: UUID) async throws {
+        recognizedText = input.text
+        let result: Answer
+        if deep, let exact = try await Self.background({ try Answer.exactCount(for: input) }) {
+            result = exact
+        } else {
+            result = try await modelAnswer(input, endpoint: endpoint, deep: deep)
+        }
+        try Task.checkCancellation()
+        guard jobID == id else { return }
+        answer = result
+        lastAnswer = result
+        phase = .done
+        logger.info("An answer completed.")
+        handleAnswer(result, input: input)
+    }
+
+    private func modelForQuestion() async throws -> LocalModel {
+        if let selectedModel { return selectedModel }
+        let available = try await ollama.models()
+        models = available
+        guard !models.isEmpty else { throw InferenceError.noLocalModels }
+        guard let selectedModel else {
+            throw InferenceError.server("The selected model is unavailable. Choose an installed model in Settings.")
+        }
+        connectionError = nil
+        return selectedModel
+    }
+
+    private func modelAnswer(_ input: Question, endpoint: EndpointProfile?, deep: Bool) async throws -> Answer {
+        if let endpoint {
+            let key = endpoint.auth == .none ? nil : try EndpointKeys.read(for: endpoint)
+            return try await endpointClient.answer(input, profile: endpoint, key: key, deep: deep)
+        }
+        let model = try await modelForQuestion()
+        let key = AnswerKey(text: input.text, image: input.image.map { SHA256.hash(data: $0) },
+                            choices: input.choices, hint: input.hint, pointer: input.pointerContext,
+                            model: model.name, deep: deep)
+        if let cached = lastModelAnswer, cached.key == key { return cached.answer }
+        let result = try await ollama.answer(input, model: model, deep: deep)
+        try Task.checkCancellation()
+        if !result.incomplete { lastModelAnswer = (key, result) }
+        return result
+    }
+
+    private var mayBeClipped = false
+
+    private func prepare(image: CGImage, choices: [String] = [], pointer: Bool = false, hint: String? = nil) async throws -> Question {
+        try Task.checkCancellation()
+        phase = .reading
+        currentImage = image
+        let ocr = preferences.ocr
+        let includeImage = preferences.imageContext
+        let imageSize = preferences.imageSize
+        let quality = preferences.imageQuality.jpeg
+        let hint = hint ?? self.hint
+        let text: String
+        if ocr {
+            do {
+                let recognition = try await ImageReader.recognizeLayout(image)
+                try Task.checkCancellation()
+                text = recognition.text
+                mayBeClipped = pointer && choices.isEmpty && (recognition.nearEdge || text.isEmpty)
+            }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                try Task.checkCancellation()
+                feedbackNotice = includeImage
+                    ? "Text recognition was unavailable. Cap will use the image."
+                    : "Text recognition was unavailable. Check the source or enter the question."
+                text = ""
+                mayBeClipped = pointer && choices.isEmpty
+            }
+        } else {
+            text = ""
+        }
+        return try await Self.background {
+            try Task.checkCancellation()
+            let detail = text.range(of: #"\b(graph|chart|diagram|figure|axis|geometry|table)\b"#,
+                                    options: [.regularExpression, .caseInsensitive]) != nil
+            let data = try includeImage ? ImageReader.encode(image, longestEdge: detail ? max(imageSize, 2400) : imageSize,
+                                                             quality: detail ? max(quality, 0.85) : quality) : nil
+            return Question(text: text, image: data, choices: choices, hint: hint, pointerContext: pointer)
+        }
+    }
+
+    private nonisolated static func readDropdownOptions(processID: pid_t?) async -> [String] {
+        guard let processID, !Task.isCancelled else { return [] }
+        return await background { DropdownReader.read(processID: processID) }
+    }
+
+    private nonisolated static func background<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async rethrows -> T {
+        let work = Task.detached(priority: .userInitiated, operation: operation)
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
+    private func clearWorkspace() {
+        recognizedText = ""
+        captureDraft = nil
+        reviewText = ""
+        reviewIncludesImage = false
+        mayBeClipped = false
+        isSampleAnswer = false
+        currentImage = nil
+        answer = nil
+        error = nil
+        needsCapturePermission = false
+        feedbackNotice = nil
+    }
+
+    private func fail(_ error: Error) {
+        logger.info("A capture or analysis request failed.")
+        self.error = error.localizedDescription
+        if preferences.notifications { feedback.notify(title: "Cap couldn’t complete the request", message: error.localizedDescription) }
+        needsCapturePermission = (error as? CaptureError) == .permission
+        phase = .failed
+    }
+
+    private func handleAnswer(_ result: Answer, input: Question) {
+        if preferences.history {
+            history = [HistoryEntry(source: input.text.isEmpty ? "Image question" : input.text, answer: result)] + history
+            history = Array(history.prefix(50))
+            historyStore.save(history)
+        }
+        if result.requiresReview {
+            feedbackNotice = "Review the answer before copying it."
+            return
+        }
+        if preferences.autoCopy, let text = result.automaticClipboardText {
+            feedback.clipboard.copy(text)
+            copiedAnswer = result
+        }
+        if preferences.sound { feedback.playSound() }
+        if preferences.notifications {
+            feedback.notify(title: "Cap answer ready", message: result.summary.isEmpty ? result.explanation : result.summary)
+        }
+        presentPulses(result)
+    }
+
+    private func rememberFrontmostApplication() {
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if let pid, pid != ProcessInfo.processInfo.processIdentifier { lastOtherPID = pid }
+    }
+}
+
+enum CaptureSource: Equatable {
+    case screen, file
+}
+
+struct CaptureDraft {
+    let input: Question
+    let endpoint: EndpointProfile?
+    let deep: Bool
+    let source: CaptureSource
+    let mayBeClipped: Bool
+    var includeImage = true
+
+    var requiresRemoteApproval: Bool {
+        guard let endpoint else { return false }
+        return (try? endpoint.requiresCaptureReview()) ?? true
+    }
+
+    var requiresReview: Bool { mayBeClipped || requiresRemoteApproval }
+    var sendsImage: Bool { input.image != nil && endpoint?.acceptsImages != false }
+}
+
+private struct AnswerKey: Equatable {
+    let text: String
+    let image: SHA256Digest?
+    let choices: [String]
+    let hint: String
+    let pointer: Bool
+    let model: String
+    let deep: Bool
+}
