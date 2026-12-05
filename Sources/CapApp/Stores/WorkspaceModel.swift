@@ -187,7 +187,9 @@ final class WorkspaceModel {
     @discardableResult
     func registerShortcuts(overrides: [CaptureMode: CaptureShortcut]? = nil) -> [CaptureMode] {
         let conflicted = hotKeys.register(overrides: overrides ?? preferences.shortcuts, capture: { [weak self] mode in
-            self?.capture(mode)
+            guard let self else { return }
+            logger.info("Global capture shortcut received for \(mode.rawValue, privacy: .public).")
+            capture(mode)
         }, showLast: { [weak self] in self?.showLastAnswer() })
         lastAnswerShortcutAvailable = hotKeys.lastAnswerRegistered
         shortcutConflicts = conflicted
