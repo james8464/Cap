@@ -6,23 +6,16 @@ struct WorkspaceView: View {
     let reselectCapture: () -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                if model.phase == .reviewing, let draft = model.captureDraft {
-                    CaptureReviewView(model: model, draft: draft, reselectCapture: reselectCapture)
-                } else {
-                    QuestionComposer(model: model)
-                }
-                if model.phase != .reviewing, model.answer != nil || model.phase.busy || model.error != nil {
-                    Divider()
-                    ResultView(model: model, showModels: showModels)
-                }
+        Group {
+            if model.phase == .reviewing, let draft = model.captureDraft {
+                CaptureReviewView(model: model, draft: draft, reselectCapture: reselectCapture)
+            } else if model.phase.busy || model.answer != nil || model.error != nil {
+                ResultView(model: model, showModels: showModels)
+            } else {
+                QuestionComposer(model: model)
             }
-            .frame(maxWidth: 650)
-            .padding(24)
-            .frame(maxWidth: .infinity)
         }
-        .frame(minWidth: 520, minHeight: 420)
+        .frame(minWidth: 560, minHeight: 345)
     }
 }
 
@@ -33,41 +26,73 @@ private struct QuestionComposer: View {
 
     var body: some View {
         @Bindable var preferences = model.preferences
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Question")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-            TextField("Type or paste a question", text: $model.question, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(3...8)
-                .padding(10)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(editingQuestion ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.separator),
-                                      lineWidth: editingQuestion ? 2 : 1)
-                        .allowsHitTesting(false)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Ask a Question")
+                        .font(.largeTitle.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    TextField("Type or paste a question…", text: $model.question, axis: .vertical)
+                        .font(.title3)
+                        .lineLimit(5...12)
+                        .padding(12)
+                        .textFieldStyle(.plain)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9)
+                                .strokeBorder(editingQuestion ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.separator))
+                                .allowsHitTesting(false)
+                        }
+                        .focused($editingQuestion)
+                        .accessibilityLabel("Question")
+                    DisclosureGroup("Answer Options", isExpanded: $showOptions) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            TextField("Additional instructions", text: $model.hint)
+                                .textFieldStyle(.roundedBorder)
+                            Toggle("Deep analysis", isOn: $preferences.deep)
+                        }
+                        .padding(.top, 10)
+                    }
                 }
-                .focused($editingQuestion)
-                .accessibilityLabel("Question")
-            DisclosureGroup("Answer Options", isExpanded: $showOptions) {
-                VStack(alignment: .leading, spacing: 8) {
-                    TextField("Additional instructions", text: $model.hint)
-                        .textFieldStyle(.roundedBorder)
-                    Toggle("Deep analysis", isOn: $preferences.deep)
-                }
-                .padding(.vertical, 6)
+                .workArea()
             }
-            HStack {
+            WindowActionBar {
                 if let endpoint = model.selectedEndpoint {
-                    Text(endpoint.name).font(.callout).foregroundStyle(.secondary)
+                    Label(endpoint.name, systemImage: "network")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 Button("Answer Question", action: model.ask)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: [.command])
-                    .disabled(model.phase.busy || model.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(model.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+        .defaultFocus($editingQuestion, true)
+    }
+}
+
+struct WindowActionBar<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 10) { content }
+                .padding(.horizontal, 22)
+                .padding(.vertical, 12)
+        }
+        .background(.bar)
+    }
+}
+
+extension View {
+    func workArea(maxWidth: CGFloat = 640) -> some View {
+        frame(maxWidth: maxWidth, alignment: .leading)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity, alignment: .center)
     }
 }

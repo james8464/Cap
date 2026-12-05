@@ -1,28 +1,18 @@
 # Cap
 
-Cap is a macOS app for asking questions about your screen. Cap is free and has no account or subscription. By default, general answers use an installed local Ollama model and require no API key. Cap’s exact calculator handles supported discrete counting questions independently.
+Cap lives in your Mac’s menu bar. Point at a question and press Control–Option–C. If the question spans a graph or a big table, press Control–Option–S and drag around the whole thing. You can also type a question or open an image from the Cap menu.
 
-## Get started
+Cap is free and has no account. It uses Ollama on your Mac by default. Some counting problems can go straight to Cap’s built-in calculator.
 
-Cap targets macOS 14 or newer. Move Cap to Applications before granting macOS permissions or enabling Open Cap at login. Look for Cap in the menu bar and follow setup.
+## First run
 
-1. For general answers on your Mac, install and launch Ollama and download a local model. Choose a vision-capable model for questions that rely on images or diagrams. Cap’s example question and supported exact counting problems work without Ollama. [Ollama for macOS](https://ollama.com/download/mac)
-2. To capture the screen, allow Cap in **System Settings → Privacy & Security → Screen & System Audio Recording**. Reopen Cap if macOS asks. You can import an image or type a question before granting access.
-3. Choose **Select an Area** in the Cap menu or press Control–Option–S. Cap shows the result in its menu. See **Settings → Answers** to choose how Cap delivers results.
+Cap needs macOS 14 or later. Move the app to Applications before granting permissions or setting it to open at login.
 
-## Build locally
+1. Install and start [Ollama for macOS](https://ollama.com/download/mac), then download a model. Pick one with vision support if you want to ask about diagrams or other details that text recognition might miss. You can try the sample question before installing Ollama.
+2. Open Cap from the menu bar. For screen capture, turn on Cap under **System Settings → Privacy & Security → Screen & System Audio Recording**. Reopen Cap if macOS asks. Typed questions and imported images work without this permission.
+3. Press a shortcut or choose a capture command from the menu. **Settings → Answers** controls where the result goes.
 
-The development build needs Xcode and Swift.
-
-```sh
-./script/build_and_run.sh --verify
-```
-
-This builds and launches the locally signed `dist/Cap.app`. Use `--build-only` to build without launching or `--logs` to view its runtime messages. See the [release runbook](RELEASE.md) for universal archives and notarized distribution.
-
-## Capture and answer
-
-| Action | Default shortcut |
+| Action | Shortcut |
 | --- | --- |
 | Answer Question at Pointer | Control–Option–C |
 | Select an Area | Control–Option–S |
@@ -30,31 +20,41 @@ This builds and launches the locally signed `dist/Cap.app`. Use `--build-only` t
 | Analyze Full Screen | Control–Option–A |
 | Show Last Answer | Control–Option–R |
 
-Pointer capture uses up to 960 × 640 points around the pointer. When text may be cut off, Cap offers **Select a Larger Area**. In **Review Capture**, edit the recognized text, crop the image, or leave the screenshot out. To review local captures every time, turn on **Settings → Capture & Privacy → Review local captures before answering**. Remote endpoints always require capture review. **Edit Capture & Retry** reopens the source after an answer.
+## Captures and answers
 
-The Cap status menu offers **Copy Last Answer**, **Restore Previous Clipboard**, **Ask a Question**, and **Open Question Image**. Cap uses ScreenCaptureKit for one-shot screenshots, Vision for text recognition, and optional Accessibility access for reading expanded dropdowns. The shortcut for the last answer opens its detail window. Clipboard restore is available while Cap still owns the copied contents.
+The pointer shortcut takes up to 960 × 640 points around the pointer. If the question looks cut off, use **Select a Larger Area**. In the review window you can crop the image, correct the recognized text, or send the text alone. Cap asks before sending every capture to a remote endpoint. To review local captures too, turn on **Review local captures before answering** in **Settings → Capture & Privacy**.
 
-Answer details show supporting evidence, figure readings, and assumptions when available. Answers marked **Review needed** hold automatic delivery until the user checks them. Other written answers copy the direct answer and send one Caps Lock pulse by default. Choices use letter or option-number pulses. **Answers → Advanced → Blink Twice** tests the Caps Lock output and restores its starting state.
+Cap can show the answer in the menu bar, copy written answers, or blink the Caps Lock light for a choice. A is one blink, B is two, and so on. To check your keyboard, open **Settings → Answers → Caps Lock Timing → Blink Twice**. To undo an automatic copy, choose **Restore Previous Clipboard** while the Cap answer is still on the clipboard.
 
-Deep analysis gives supported local models a larger reasoning budget and uses the configured output limit for custom endpoints. OpenAI-compatible endpoints can optionally set a reasoning effort supported by their model. For supported exact counting problems, Cap evaluates a bounded recurrence and displays the parameter values it used. Complex questions outside that domain depend on the selected model and the available context.
+Open the full answer to see the explanation, figure readings, and any assumptions the model reported. **Review needed** means Cap held back automatic delivery. **Edit Capture & Retry** brings the source back so you can correct it before trying again. Open dropdown choices are available if you enable the reader and give Cap Accessibility access.
 
-## Custom AI endpoints
+**Deep analysis** gives supported models more room to work. When Cap can solve a counting problem exactly, the answer shows the recurrence and the values it used.
 
-Open **Cap → Settings → Models → Add Endpoint**. Choose a preset or enter the full inference URL, protocol, and model ID. Cap supports OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini Generate Content. Choose **OpenCode Go DeepSeek Flash** for text input through a Go subscription. OpenCode currently reserves its free hosted chat models for its own client. Select **Ollama on this Mac** for local inference. [OpenCode Console models](https://opencode.ai/docs/console/models/), [OpenCode Go](https://opencode.ai/docs/go/)
+## Use another model provider
 
-**Test Connection** sends a sample text question and optionally a generated image to check image input. It uses the entered credentials for that test. Saving the profile stores the key in macOS Keychain. Checked **Model accepts images** makes images available during capture review. Remote providers may require their own credentials and charge for usage.
+Go to **Settings → Models → Add Endpoint**. Choose a preset or enter the full inference URL, protocol, and model ID. Cap speaks OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini Generate Content.
 
-The editable icon is in `Assets/Cap.icon`. With a recent Xcode, the build packages its layered Liquid Glass asset and a static icon for older systems.
+For an OpenCode Go subscription, choose **OpenCode Go DeepSeek Flash**. It takes text input. OpenCode’s free hosted chat models are available through the OpenCode client. Switch the provider back to **Ollama on this Mac** at any time. [OpenCode Console models](https://opencode.ai/docs/console/models/), [OpenCode Go](https://opencode.ai/docs/go/)
 
-## Verification
+**Test Connection** sends a sample question and, if image input is enabled, a generated test image. Saving an endpoint puts its API key in Keychain. Your provider may charge for requests. [Cap privacy notes](PRIVACY.md)
+
+## Build from source
+
+You’ll need Xcode. Run this from the project folder.
+
+```sh
+./script/build_and_run.sh --verify
+```
+
+The script builds and opens the locally signed `dist/Cap.app`. Use `--build-only` to skip launching or `--logs` to see runtime messages. See the [release runbook](RELEASE.md) for universal builds and notarization. The editable icon lives in `Assets/Cap.icon`.
+
+## Tests
 
 ```sh
 swift test
 CAP_LIVE_TEST=1 swift test
 ```
 
-The opt-in tests exercise both Ollama APIs on this Mac with arithmetic questions, including the custom OpenAI-compatible route. Endpoint fixtures verify request and response handling for all four formats. The calculator tests check the complex benchmark, compare smaller instances against exhaustive enumeration, and reject extra constraints that the exact shortcut cannot represent. The image benchmark contains a counting problem with the independently verified answer **1,103,735**.
+The first command runs the local test suite. The second also tries both Ollama APIs on this Mac. Set `CAP_LIVE_VISION_MODEL` to an installed vision model to try the generated image probe. The OpenCode test uses synthetic questions and runs when `CAP_OPENCODE_API_KEY` is supplied to the test process.
 
-Set `CAP_LIVE_VISION_MODEL` to an installed vision model to exercise the generated image probe in Ollama. The OpenCode live test uses synthetic questions and runs only when `CAP_OPENCODE_API_KEY` is securely supplied to the test process.
-
-The [privacy notes](PRIVACY.md) describe what stays on the Mac and what a configured endpoint receives.
+The included screenshot benchmark asks a counting question with an independently checked answer of **1,103,735**. The calculator tests also compare smaller cases against exhaustive enumeration.

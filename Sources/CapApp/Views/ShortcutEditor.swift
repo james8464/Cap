@@ -10,24 +10,30 @@ struct ShortcutEditor: View {
     @State private var problem: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Change Shortcut").font(.title2.bold())
-                .accessibilityAddTraits(.isHeader)
-            LabeledContent(mode.title, value: model.shortcut(for: mode).description)
-            Text("Press the new key combination, or press Esc to cancel.")
-                .foregroundStyle(.secondary)
-            if let problem {
-                Label(problem, systemImage: "exclamationmark.circle")
-                    .font(.callout)
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Change Shortcut")
+                    .font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(mode.title).foregroundStyle(.secondary)
+                Text(model.shortcut(for: mode).description)
+                    .font(.title.monospaced().weight(.medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
+                    .accessibilityLabel("Current shortcut")
+                    .accessibilityValue(model.shortcut(for: mode).description)
+                Text(problem ?? "Press the new key combination.")
+                    .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.updatesFrequently)
             }
-            HStack {
+            .padding(24)
+            WindowActionBar {
                 Button("Restore Default") { save(nil) }
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button("Cancel", role: .cancel) { dismiss() }
             }
         }
-        .padding(22)
         .frame(width: 390)
         .onAppear(perform: start)
         .onDisappear {

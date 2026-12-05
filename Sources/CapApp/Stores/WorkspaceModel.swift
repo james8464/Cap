@@ -355,6 +355,16 @@ final class WorkspaceModel {
         }
     }
 
+    func returnToQuestion(clear: Bool = false) {
+        guard !phase.busy, phase != .reviewing else { return }
+        clearWorkspace()
+        if clear {
+            question = ""
+            hint = ""
+        }
+        phase = .idle
+    }
+
     func ask() {
         let text = question
         let hint = hint

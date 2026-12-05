@@ -63,6 +63,7 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, UNUserNotifica
 
     @objc private func openSettings() { windows.showSettings() }
     @objc private func openImage() { windows.openImage() }
+    @objc private func openQuestion() { windows.showQuestion() }
 
     private func makeMainMenu() -> NSMenu {
         let main = NSMenu()
@@ -70,6 +71,8 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, UNUserNotifica
         let app = NSMenu(title: "Cap")
         let settings = app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
+        let question = app.addItem(withTitle: "Ask a Question…", action: #selector(openQuestion), keyEquivalent: "n")
+        question.target = self
         let image = app.addItem(withTitle: "Open Question Image…", action: #selector(openImage), keyEquivalent: "o")
         image.target = self
         app.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")

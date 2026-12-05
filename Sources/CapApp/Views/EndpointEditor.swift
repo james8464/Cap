@@ -25,8 +25,8 @@ struct EndpointEditor: View {
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 22)
-                .padding(.top, 19)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
 
             Form {
                 Section("Connection") {
@@ -72,47 +72,36 @@ struct EndpointEditor: View {
                 }
             }
             .formStyle(.grouped)
-            .frame(height: 385)
+            .frame(height: 390)
             .disabled(testing != nil)
 
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                if let error {
-                    Label(error, systemImage: "exclamationmark.circle")
-                        .accessibilityAddTraits(.updatesFrequently)
-                }
-                if let testResult {
-                    Label("Text verified", systemImage: "checkmark.circle")
-                    switch testResult.images {
-                    case .notConfigured:
-                        Text("Image testing is off for this profile.").foregroundStyle(.secondary)
-                    case .verified:
-                        Label("Image input verified", systemImage: "checkmark.circle")
-                    case .failed(let reason):
-                        Label("Image test failed. \(reason)", systemImage: "exclamationmark.circle")
-                    }
-                }
-                HStack {
-                    if original != nil {
-                        Button("Remove Endpoint…", role: .destructive) { confirmRemoval = true }
-                            .disabled(testing != nil)
-                    }
-                    Button("Test Connection", action: testConnection)
-                        .disabled(testing != nil)
-                        .help("Sends a sample question and, when enabled, a generated test image.")
-                    if testing != nil { ProgressView().controlSize(.small).accessibilityLabel("Testing connection") }
-                    Spacer()
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button("Save", action: save)
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(testing != nil)
-                }
+            if error != nil || testResult != nil {
+                testFeedback
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 12)
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 13)
+            WindowActionBar {
+                if original != nil {
+                    Button("Remove…", role: .destructive) { confirmRemoval = true }
+                        .accessibilityLabel("Remove Endpoint")
+                        .disabled(testing != nil)
+                }
+                Button("Test Connection", action: testConnection)
+                    .disabled(testing != nil)
+                    .help("Sends a sample question and, when enabled, a generated test image.")
+                if testing != nil { ProgressView().controlSize(.small).accessibilityLabel("Testing connection") }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save", action: save)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(testing != nil)
+            }
         }
-        .frame(width: 560)
+        .frame(width: 570)
         .onChange(of: draft) { _, _ in clearTestResult() }
         .onChange(of: newKey) { _, _ in clearTestResult() }
         .onDisappear { testing?.cancel() }
@@ -123,6 +112,26 @@ struct EndpointEditor: View {
                 }
             }
         }
+    }
+
+    private var testFeedback: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle")
+            }
+            if let testResult {
+                Label("Text verified", systemImage: "checkmark.circle")
+                switch testResult.images {
+                case .notConfigured:
+                    Text("Image testing is off for this profile.")
+                case .verified:
+                    Label("Image input verified", systemImage: "checkmark.circle")
+                case .failed(let reason):
+                    Label("Image test failed. \(reason)", systemImage: "exclamationmark.circle")
+                }
+            }
+        }
+        .accessibilityAddTraits(.updatesFrequently)
     }
 
     private func testConnection() {

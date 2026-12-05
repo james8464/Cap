@@ -54,9 +54,11 @@ final class CapStatusMenu: NSObject, NSMenuDelegate {
         } else if let answer = model.answer {
             let title = model.isSampleAnswer ? "Sample Answer" : "Current Answer"
             heading(model.answerPreview(limit: 48).map { title + "  " + $0 } ?? title)
-            action("Read Full Answer") { [weak self] in self?.windows.showAnswer(answer) }
+            let read = action("Read Full Answer") { [weak self] in self?.windows.showAnswer(answer) }
             if answer != model.lastAnswer {
                 action("Copy Answer", enabled: !answer.clipboardText.isEmpty, handler: model.copyAnswer)
+            } else {
+                assignRecallShortcut(to: read)
             }
             if answer.requiresReview { heading("Review needed") }
             if model.captureDraft != nil { action("Edit Capture & Retry…", handler: model.editCapture) }
@@ -64,11 +66,8 @@ final class CapStatusMenu: NSObject, NSMenuDelegate {
         }
 
         if let last = model.lastAnswer {
-            let item = action("Show Last Answer", handler: model.showLastAnswer)
-            if model.lastAnswerShortcutAvailable {
-                let shortcut = CaptureShortcut.lastAnswer
-                item.keyEquivalent = shortcut.key
-                item.keyEquivalentModifierMask = shortcut.menuModifiers
+            if model.phase != .done || model.answer != last {
+                assignRecallShortcut(to: action("Show Last Answer", handler: model.showLastAnswer))
             }
             action(model.didCopy(last) ? "Copy Last Answer Again" : "Copy Last Answer",
                    enabled: !last.clipboardText.isEmpty, handler: model.copyLastAnswer)
@@ -81,17 +80,21 @@ final class CapStatusMenu: NSObject, NSMenuDelegate {
         }
 
         for mode in CaptureMode.menuOrder {
-            let item = action(mode.title, enabled: !model.phase.busy) { [weak self] in self?.model.capture(mode) }
-            let shortcut = model.shortcut(for: mode)
-            item.keyEquivalent = shortcut.key
-            item.keyEquivalentModifierMask = shortcut.menuModifiers
+            captureItem(mode)
         }
+        let more = NSMenu()
+        more.autoenablesItems = false
+        captureItem(.window, in: more)
+        captureItem(.display, in: more)
+        let moreItem = NSMenuItem(title: "More Capture Options", action: nil, keyEquivalent: "")
+        moreItem.submenu = more
+        menu.addItem(moreItem)
         if !model.screenAuthorized {
             action("Enable Screen Recording…") { [weak self] in self?.windows.showSetup(at: .permissions) }
         }
         menu.addItem(.separator())
 
-        action("Ask a Question…") { [weak self] in self?.windows.showWorkspace() }
+        action("Ask a Question…", key: "n") { [weak self] in self?.windows.showQuestion() }
         action("Open Question Image…", key: "o") { [weak self] in self?.windows.openImage() }
         menu.addItem(.separator())
 
@@ -106,6 +109,21 @@ final class CapStatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(helpItem)
         menu.addItem(.separator())
         action("Quit Cap", key: "q") { NSApp.terminate(nil) }
+    }
+
+    private func captureItem(_ mode: CaptureMode, in submenu: NSMenu? = nil) {
+        let item = action(mode.title, in: submenu, enabled: !model.phase.busy) { [weak self] in
+            self?.model.capture(mode)
+        }
+        let shortcut = model.shortcut(for: mode)
+        item.keyEquivalent = shortcut.key
+        item.keyEquivalentModifierMask = shortcut.menuModifiers
+    }
+
+    private func assignRecallShortcut(to item: NSMenuItem) {
+        guard model.lastAnswerShortcutAvailable else { return }
+        item.keyEquivalent = CaptureShortcut.lastAnswer.key
+        item.keyEquivalentModifierMask = CaptureShortcut.lastAnswer.menuModifiers
     }
 
     private func refreshButton() {

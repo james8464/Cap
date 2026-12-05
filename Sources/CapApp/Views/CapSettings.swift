@@ -15,6 +15,14 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case about = "About"
 
     var id: Self { self }
+    var toolbarID: NSToolbarItem.Identifier { .init("Cap.Settings." + String(describing: self)) }
+    var toolbarTitle: String {
+        switch self {
+        case .guide: "Guide"
+        case .capture: "Capture"
+        default: rawValue
+        }
+    }
 
     func matches(_ query: String) -> Bool {
         guard !query.isEmpty else { return true }
@@ -51,6 +59,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 @Observable
 final class SettingsNavigation {
     var page: SettingsPage = .general
+    var search = ""
 }
 
 struct CapSettings: View {
@@ -58,8 +67,7 @@ struct CapSettings: View {
     @Bindable var navigation: SettingsNavigation
     var showSetup: (SetupStep) -> Void
     var showAnswer: (Answer) -> Void
-    var updateTitle: (String) -> Void
-    @State private var search = ""
+    var showPage: (SettingsPage) -> Void
     @State private var clearHistory = false
     @State private var startup = Self.loginItemRequested
     @State private var settingsError: String?
@@ -82,61 +90,19 @@ struct CapSettings: View {
     }
 
     var body: some View {
-        NavigationSplitView {
-            VStack(spacing: 0) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    TextField("Search Settings", text: $search)
-                        .textFieldStyle(.plain)
-                        .onSubmit {
-                            if let first = matchingPages.first { navigation.page = first }
-                        }
-                        .onExitCommand { search = "" }
-                    if !search.isEmpty {
-                        Button("Clear Search", systemImage: "xmark.circle.fill") { search = "" }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(7)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 7))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-
-                List(selection: $navigation.page) {
-                    ForEach(matchingPages) { page in
-                        Label {
-                            Text(page.rawValue)
-                        } icon: {
-                            Image(systemName: page.symbol).foregroundStyle(.secondary)
-                        }
-                        .tag(page)
-                    }
-                }
-                .listStyle(.sidebar)
-                .overlay(alignment: .top) {
-                    if matchingPages.isEmpty {
-                        Text("No matching settings")
-                            .foregroundStyle(.secondary)
-                            .padding(10)
-                    }
-                }
+        Group {
+            if navigation.search.isEmpty {
+                content(navigation.page)
+                    .id(navigation.page)
+            } else {
+                searchResults
             }
-            .navigationSplitViewColumnWidth(min: 186, ideal: 198, max: 220)
-        } detail: {
-            content(navigation.page)
         }
-        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 620, minHeight: 420)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             startup = Self.loginItemRequested
             if SMAppService.mainApp.status == .enabled { settingsError = nil }
         }
-        .toolbar(removing: .sidebarToggle)
-        .frame(minWidth: 730, minHeight: 540)
-        .onChange(of: navigation.page, initial: true) { _, page in updateTitle(page.rawValue) }
         .sheet(item: $sheet) { selection in
             switch selection {
             case .editor(let profile):
@@ -154,8 +120,27 @@ struct CapSettings: View {
         }
     }
 
-    private var matchingPages: [SettingsPage] {
-        SettingsPage.allCases.filter { $0.matches(search) }
+    private var searchResults: some View {
+        let pages = SettingsPage.allCases.filter { $0.matches(navigation.search) }
+        return Group {
+            if pages.isEmpty {
+                ContentUnavailableView.search(text: navigation.search)
+            } else {
+                List(pages) { page in
+                    Button { showPage(page) } label: {
+                        HStack {
+                            Label(page.rawValue, systemImage: page.symbol)
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .listStyle(.inset)
+            }
+        }
     }
 
     @ViewBuilder private func content(_ page: SettingsPage) -> some View {
@@ -172,9 +157,9 @@ struct CapSettings: View {
 
     private var general: some View {
         Form {
-            Section("Set Up Cap") {
+            Section("Setup") {
                 SettingRow("Answer service", detail: model.providerLabel) {
-                    Button("Models…") { navigation.page = .ai }
+                    Button("Models…") { showPage(.ai) }
                 }
                 SettingRow("Permissions", detail: model.screenAuthorized
                            ? "Screen & System Audio Recording is on."
@@ -187,8 +172,8 @@ struct CapSettings: View {
                 if let settingsError { SettingsDetail(settingsError) }
             }
             Section("Practice") {
-                SettingRow("Setup") {
-                    Button("Open") { showSetup(.welcome) }
+                SettingRow("Setup assistant") {
+                    Button("Open Setup") { showSetup(.welcome) }
                         .accessibilityLabel("Open Setup")
                 }
                 SettingRow("Sample answer", detail: "Try menu bar and Caps Lock feedback.") {
@@ -211,18 +196,19 @@ struct CapSettings: View {
             }
         }
         .formStyle(.grouped)
+        .controlSize(.regular)
     }
 
     private var answers: some View {
         @Bindable var preferences = model.preferences
         return Form {
-            Section("Answer Delivery") {
-                SettingToggle("Show answers in the menu bar", detail: "Open the Cap menu to see the last answer at any time.",
+            Section("Delivery") {
+                SettingToggle("Show answers in the menu bar", detail: "Show a short preview next to the Cap icon.",
                               isOn: $preferences.menuBarAnswer)
                 SettingToggle("Automatically copy written answers",
-                              detail: "Answers that need review stay in Cap. To undo a copy, use Restore Previous Clipboard.",
+                              detail: "Use Restore Previous Clipboard to undo a copy.",
                               isOn: $preferences.autoCopy)
-                SettingToggle("Show answers as notifications", detail: "Receive a notification when an answer is ready or a capture fails.",
+                SettingToggle("Show answers as notifications", detail: "Get a notification when an answer is ready or a capture fails.",
                               isOn: $preferences.notifications)
                     .onChange(of: preferences.notifications) { _, enabled in
                         guard enabled else { return }
@@ -247,12 +233,12 @@ struct CapSettings: View {
                 SettingToggle("Caps Lock light", detail: "One blink for A, two for B, three for C.",
                               isOn: $preferences.pulses)
             } header: {
-                Text("Feedback")
+                Text("Sound & Caps Lock")
             } footer: {
-                SettingsDetail("Wait for the light to finish before typing. For uncertain answers, check the Cap menu.").frame(maxWidth: .infinity, alignment: .leading)
+                SettingsDetail("Wait for the light to finish before typing.").frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
-                DisclosureGroup("Advanced") {
+                DisclosureGroup("Caps Lock Timing") {
                     SettingRow("Blink length") {
                         Slider(value: $preferences.pulseOn, in: 100...900, step: 50)
                             .accessibilityLabel("Blink length")
@@ -275,6 +261,7 @@ struct CapSettings: View {
             }
         }
         .formStyle(.grouped)
+        .controlSize(.regular)
     }
 
     private var capture: some View {
@@ -327,6 +314,7 @@ struct CapSettings: View {
             }
         }
         .formStyle(.grouped)
+        .controlSize(.regular)
     }
 
     private var history: some View {
@@ -334,8 +322,6 @@ struct CapSettings: View {
         return Form {
             Section {
                 SettingToggle("Keep answer history", detail: "Only on this Mac.", isOn: $preferences.history)
-            } footer: {
-                SettingsDetail("Saving each answer’s steps can make answers a little slower.").frame(maxWidth: .infinity, alignment: .leading)
             }
             Section("Saved Answers") {
                 if model.history.isEmpty {
@@ -353,6 +339,7 @@ struct CapSettings: View {
             }
         }
         .formStyle(.grouped)
+        .controlSize(.regular)
     }
 
     private var providers: some View {
@@ -371,7 +358,9 @@ struct CapSettings: View {
                 }
                 if let profile = model.selectedEndpoint {
                     LabeledContent("Model", value: profile.model)
-                    SettingsDetail("Questions and enabled images go to the configured endpoint. Your provider may require an API key or charge for usage.")
+                    if (try? profile.requiresCaptureReview()) != false {
+                        SettingsDetail("You’ll review each capture before it goes to this provider.")
+                    }
                 }
             }
             Section("On This Mac") {
@@ -391,6 +380,7 @@ struct CapSettings: View {
             }
         }
         .formStyle(.grouped)
+        .controlSize(.regular)
     }
 
     private var about: some View {
@@ -416,18 +406,22 @@ struct CapSettings: View {
             } footer: {
                 HStack(spacing: 16) {
                     Button("Privacy Policy") { sheet = .privacy }
-                    Button("Help") { navigation.page = .guide }
+                    Button("Help") { showPage(.guide) }
                 }
                 .buttonStyle(.link)
             }
         }
         .formStyle(.grouped)
+        .controlSize(.regular)
     }
 
     private var privacySummary: String {
         let start = "Cap captures the screen when you use a capture command. It doesn’t save screenshots."
-        if model.selectedEndpoint == nil {
+        guard let endpoint = model.selectedEndpoint else {
             return start + " Questions and any included images are processed by Ollama on this Mac."
+        }
+        if (try? endpoint.requiresCaptureReview()) == false {
+            return start + " Cap sends questions to the endpoint configured on this Mac."
         }
         return start + " Review and approve each capture before sending it to a remote endpoint."
     }
@@ -443,11 +437,8 @@ struct CapSettings: View {
     }
 
     private var permissionOn: some View {
-        Label {
-            Text("On")
-        } icon: {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        }
+        Label("Allowed", systemImage: "checkmark.circle")
+            .foregroundStyle(.secondary)
     }
 
     private func shortcutRow(_ mode: CaptureMode, title: String) -> some View {

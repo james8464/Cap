@@ -5,67 +5,142 @@ struct CaptureReviewView: View {
     let draft: CaptureDraft
     let reselectCapture: () -> Void
 
+    @State private var cropping = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Review Capture").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            if draft.requiresRemoteApproval, let endpoint = draft.endpoint {
-                let host = (try? endpoint.validatedURL().host) ?? endpoint.address
-                Text("Send the selected contents to \(endpoint.name) (\(host)).")
-                    .foregroundStyle(.secondary)
-            }
-            if draft.mayBeClipped {
-                Label("Part of the question may be outside the capture.", systemImage: "viewfinder")
-            }
-            if let image = model.currentImage {
-                CropPreview(image: image, crop: model.cropCapture)
-                    .id(ObjectIdentifier(image))
-            }
-            TextField("Recognized text", text: $model.reviewText, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .lineLimit(4...9)
-                .accessibilityIdentifier("capture.review.text")
-            if !draft.input.choices.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Dropdown Choices").font(.headline)
-                    ForEach(Array(draft.input.choices.enumerated()), id: \.offset) { index, choice in
-                        Text("\(index + 1). \(choice)").textSelection(.enabled)
-                    }
+        VStack(spacing: 0) {
+            GeometryReader { proxy in
+                ScrollView {
+                    captureContent(sideBySide: proxy.size.width >= 620)
+                        .workArea()
                 }
             }
-            if draft.sendsImage {
-                Toggle("Include screenshot", isOn: $model.reviewIncludesImage)
+            WindowActionBar {
+                if draft.source == .screen {
+                    Button(draft.mayBeClipped ? "Select a Larger Area…" : "Select Another Area…", action: reselectCapture)
+                        .disabled(cropping)
+                }
+                Spacer()
+                Button("Cancel", role: .cancel, action: model.cancel)
+                    .disabled(cropping)
+                    .keyboardShortcut(.cancelAction)
+                Button(draft.requiresRemoteApproval ? "Send & Answer" : "Answer Capture", action: model.answerReviewedCapture)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(cropping || model.reviewedQuestion?.hasInput(includesImage: draft.sendsImage) != true)
+                    .accessibilityIdentifier("capture.review.submit")
+            }
+        }
+        .onExitCommand {
+            if cropping { cropping = false }
+            else { model.cancel() }
+        }
+    }
+
+    private func captureContent(sideBySide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Review Capture")
+                .font(.largeTitle.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            if draft.mayBeClipped {
+                Label("Part of the question may be outside the capture.", systemImage: "viewfinder")
+                    .foregroundStyle(.secondary)
+            }
+            if let image = model.currentImage {
+                if sideBySide {
+                    HStack(alignment: .top, spacing: 22) {
+                        preview(image).frame(width: 266, alignment: .leading)
+                        recognizedText
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 16) {
+                        preview(image)
+                        recognizedText
+                    }
+                }
+            } else {
+                recognizedText
             }
             if let notice = model.feedbackNotice {
                 Text(notice).font(.callout).foregroundStyle(.secondary)
             }
-            HStack {
-                if draft.source == .screen {
-                    Button(draft.mayBeClipped ? "Select a Larger Area…" : "Select Another Area…", action: reselectCapture)
-                }
-                Spacer()
-                Button("Cancel", role: .cancel, action: model.cancel)
-                    .keyboardShortcut(.cancelAction)
-                Button(draft.requiresRemoteApproval ? "Send & Answer" : "Answer Capture", action: model.answerReviewedCapture)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.reviewedQuestion?.hasInput(includesImage: draft.sendsImage) != true)
-                    .accessibilityIdentifier("capture.review.submit")
+        }
+    }
+
+    private func preview(_ image: CGImage) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Image").font(.headline).accessibilityAddTraits(.isHeader)
+            CropPreview(image: image, cropping: $cropping, crop: model.cropCapture)
+                .id(ObjectIdentifier(image))
+            if draft.sendsImage {
+                Toggle("Include screenshot", isOn: $model.reviewIncludesImage)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var recognizedText: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Recognized Text").font(.headline).accessibilityAddTraits(.isHeader)
+            TextEditor(text: $model.reviewText)
+                .font(.body)
+                .frame(minHeight: 142, idealHeight: 162)
+                .padding(6)
+                .scrollContentBackground(.hidden)
+                .background(.background, in: RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(.separator).allowsHitTesting(false)
+                }
+                .overlay(alignment: .topLeading) {
+                    if model.reviewText.isEmpty {
+                        Text("Enter or correct the question")
+                            .foregroundStyle(.secondary)
+                            .padding(12)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .accessibilityLabel("Recognized Text")
+                .accessibilityIdentifier("capture.review.text")
+            if !draft.input.choices.isEmpty {
+                DisclosureGroup("Dropdown Choices") {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(Array(draft.input.choices.enumerated()), id: \.offset) { index, choice in
+                            Text("\(index + 1). \(choice)").textSelection(.enabled)
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+            }
+            if draft.requiresRemoteApproval, let endpoint = draft.endpoint {
+                Divider()
+                let host = (try? endpoint.validatedURL().host) ?? endpoint.address
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Send to \(endpoint.name)").fontWeight(.medium)
+                        Text(host).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                } icon: {
+                    Image(systemName: "network").foregroundStyle(.secondary)
+                }
+                .font(.callout)
+            }
+        }
     }
 }
 
 private struct CropPreview: View {
     let image: CGImage
+    @Binding var cropping: Bool
     let crop: (CGRect) -> Void
     @State private var selection: CGRect = .zero
-    @State private var cropping = false
 
     var body: some View {
         Image(image, scale: 1, label: Text("Captured question"))
             .resizable()
             .scaledToFit()
-            .frame(width: min(440, 220 * CGFloat(image.width) / CGFloat(image.height)))
+            .frame(width: min(246, 190 * CGFloat(image.width) / CGFloat(image.height)))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.separator).allowsHitTesting(false) }
             .overlay {
                 if cropping {
                     GeometryReader { proxy in
@@ -89,15 +164,27 @@ private struct CropPreview: View {
                     }
                 }
             }
+            .padding(10)
+            .frame(width: 266)
+            .frame(minHeight: 156)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
         if cropping {
             HStack {
-                Button("Apply Crop") { crop(selection) }
+                Button("Apply Crop") {
+                    let rect = selection
+                    cropping = false
+                    crop(rect)
+                }
                     .disabled(selection.width * CGFloat(image.width) < 12 || selection.height * CGFloat(image.height) < 12)
-                Button("Cancel Crop") { cropping = false; selection = .zero }
-                Text("Drag to select the area to keep.").font(.callout).foregroundStyle(.secondary)
+                Button("Cancel Crop") { cropping = false }
+                    .keyboardShortcut(.cancelAction)
             }
+            Text("Drag over the part you want to keep.").font(.callout).foregroundStyle(.secondary)
         } else {
-            Button("Crop Image…") { cropping = true }
+            Button("Crop Image…") {
+                selection = .zero
+                cropping = true
+            }
         }
     }
 

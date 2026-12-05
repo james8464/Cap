@@ -36,39 +36,62 @@ struct OnboardingView: View {
                 .id(navigation.step)
             }
 
-            Divider()
-            HStack(spacing: 10) {
-                Text("Step \(navigation.step.rawValue + 1) of \(SetupStep.allCases.count)")
+            WindowActionBar {
+                if navigation.step != .welcome {
+                    Button("Back", action: previousStep)
+                }
+                Text("\(navigation.step.rawValue + 1) of \(SetupStep.allCases.count)")
+                    .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .accessibilityLabel("Step \(navigation.step.rawValue + 1) of \(SetupStep.allCases.count)")
                 Spacer()
                 controls
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
         }
     }
 
     private var welcomeContent: some View {
-        VStack(alignment: .leading, spacing: 19) {
+        VStack(spacing: 22) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
-                .frame(width: 64, height: 64)
+                .frame(width: 82, height: 82)
                 .accessibilityHidden(true)
-            heading("Welcome to Cap", "Answer a question on your screen from the menu bar.")
-            VStack(alignment: .leading, spacing: 14) {
-                Label("Point at a question and press \(model.shortcut(for: .pointer).description).",
-                      systemImage: "cursorarrow")
-                Label("Check the Cap menu or watch the Caps Lock light.",
-                      systemImage: "capslock")
-                Label("Paste written answers with ⌘V.", systemImage: "document.on.clipboard")
+            VStack(spacing: 6) {
+                Text("Welcome to Cap")
+                    .font(.largeTitle.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("Ask about what’s on your screen.")
+                    .foregroundStyle(.secondary)
             }
-            .labelStyle(.titleAndIcon)
+            VStack(alignment: .leading, spacing: 12) {
+                setupFeature("Capture a question", detail: "Point at it and press \(model.shortcut(for: .pointer).description).",
+                             symbol: "viewfinder")
+                setupFeature("Get the answer", detail: "Check the menu bar, paste a written answer, or watch Caps Lock.",
+                             symbol: "text.bubble")
+            }
+            .frame(maxWidth: 322)
         }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func setupFeature(_ title: String, detail: String, symbol: String) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(detail).foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: symbol)
+                .font(.title2)
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 30)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var localContent: some View {
         VStack(alignment: .leading, spacing: 15) {
-            heading("Choose how Cap answers", "Use Ollama on this Mac for free, with no account. You can add a custom endpoint in Models.")
+            heading("Choose a Model", "Run Ollama on this Mac without an account. If you already use another provider, add it later in Models.")
             if let local = model.selectedModel {
                 Label(local.name, systemImage: "checkmark.circle")
             } else if model.connecting {
@@ -94,18 +117,15 @@ struct OnboardingView: View {
             if model.screenAuthorized {
                 Label("Screen & System Audio Recording is on.", systemImage: "checkmark.circle")
             } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("Turn on Cap in Screen & System Audio Recording.", systemImage: "1.circle")
-                    Label("If macOS asks, choose Quit & Reopen.", systemImage: "2.circle")
-                }
-                .foregroundStyle(.secondary)
+                Text("Turn on Cap in Screen & System Audio Recording. If macOS asks, choose Quit & Reopen.")
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
     private var practiceContent: some View {
         VStack(alignment: .leading, spacing: 16) {
-            heading("Try a sample question", "Point at the question and press \(model.shortcut(for: .pointer).description), or choose Show Sample Answer.")
+            heading("Try a Question", "Point at the question and press \(model.shortcut(for: .pointer).description), or choose Show Sample Answer.")
             VStack(alignment: .leading, spacing: 9) {
                 Text("Which is the largest ocean on Earth?")
                     .font(.headline)
@@ -116,7 +136,8 @@ struct OnboardingView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+            .background(.background, in: RoundedRectangle(cornerRadius: 9))
+            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.separator).allowsHitTesting(false) }
             if navigation.hasPracticed {
                 HStack {
                     Label("B · Pacific Ocean", systemImage: "checkmark.circle")
@@ -144,7 +165,7 @@ struct OnboardingView: View {
 
     private func heading(_ title: String, _ message: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+            Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Text(message).foregroundStyle(.secondary)
         }
     }
@@ -155,10 +176,8 @@ struct OnboardingView: View {
             Button("Set Up Later") { onFinish(false) }
             next("Get Started") { move(.localAI) }
         case .localAI:
-            Button("Back") { move(.welcome) }
             next("Continue") { move(.permissions) }
         case .permissions:
-            Button("Back") { move(.localAI) }
             if model.screenAuthorized {
                 next("Continue") { move(.practice) }
             } else {
@@ -166,7 +185,6 @@ struct OnboardingView: View {
                 next("Open System Settings", action: CaptureService.requestAccess)
             }
         case .practice:
-            Button("Back") { move(.permissions) }
             if navigation.hasPracticed {
                 next("Done") { onFinish(true) }
             } else {
@@ -180,6 +198,10 @@ struct OnboardingView: View {
         Button(title, action: action)
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
+    }
+
+    private func previousStep() {
+        if let step = SetupStep(rawValue: navigation.step.rawValue - 1) { move(step) }
     }
 
     private func move(_ step: SetupStep) {

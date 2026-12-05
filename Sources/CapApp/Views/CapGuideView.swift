@@ -8,11 +8,18 @@ struct CapGuideView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Picker("Question type", selection: $scenario) {
-                    ForEach(GuideScenario.allCases) { Text($0.rawValue).tag($0) }
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    Picker("Question type", selection: $scenario) {
+                        ForEach(GuideScenario.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .fixedSize()
+                    Spacer()
+                    Button(showAnswer ? "Reset Example" : "Show Example Answer") {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { showAnswer.toggle() }
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .fixedSize()
                 HStack(alignment: .top, spacing: 18) {
                     questionCard
                         .accessibilityElement(children: .contain)
@@ -22,9 +29,6 @@ struct CapGuideView: View {
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Answer Preview")
                         .frame(width: 210, alignment: .leading)
-                }
-                Button(showAnswer ? "Reset Example" : "Show Example Answer") {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { showAnswer.toggle() }
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 14) {
@@ -36,10 +40,7 @@ struct CapGuideView: View {
                     }
                 }
             }
-            .padding(.horizontal, 26)
-            .padding(.vertical, 19)
-            .frame(maxWidth: 780, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .workArea(maxWidth: 700)
         }
         .onChange(of: scenario) { _, _ in showAnswer = false }
     }
@@ -62,8 +63,8 @@ struct CapGuideView: View {
             }
         }
         .padding(15)
-        .background(.primary.opacity(0.026), in: RoundedRectangle(cornerRadius: 9))
-        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.separator) }
+        .background(.background, in: RoundedRectangle(cornerRadius: 9))
+        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.separator).allowsHitTesting(false) }
     }
 
     private func optionRow(index: Int, text: String, selected: Bool) -> some View {
@@ -107,18 +108,20 @@ struct CapGuideView: View {
             .accessibilityValue(showAnswer && model.preferences.menuBarAnswer ? scenario.preview.answer : "Waiting")
 
             Text("Caps Lock light").fontWeight(.semibold).padding(.top, 8)
-            HStack {
-                Circle()
-                    .fill(showAnswer && model.preferences.pulses ? .green : .white.opacity(0.20))
-                    .frame(width: 8, height: 8)
+            HStack(spacing: 8) {
+                Image(systemName: "capslock")
+                Text("Caps Lock").font(.callout)
                 Spacer()
-                Text("caps lock").font(.caption).foregroundStyle(.white.opacity(0.8))
+                Circle()
+                    .fill(showAnswer && model.preferences.pulses ? Color.green : Color.secondary.opacity(0.25))
+                    .frame(width: 7, height: 7)
             }
-            .padding(12)
-            .frame(height: 62, alignment: .bottom)
-            .foregroundStyle(.white)
-            .background(Color(white: 0.045), in: RoundedRectangle(cornerRadius: 9))
-            .accessibilityHidden(true)
+            .padding(10)
+            .background(.background, in: RoundedRectangle(cornerRadius: 7))
+            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.separator).allowsHitTesting(false) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Caps Lock light")
+            .accessibilityValue(showAnswer && model.preferences.pulses ? "On" : "Off")
             Text(model.preferences.pulses ? "A blink pattern indicates the answer." : "Enable this feedback in Answers.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
