@@ -42,11 +42,12 @@ final class WorkspaceModel {
     var needsCapturePermission = false
     var feedbackNotice: String?
     var pulseTestStatus: String?
-    var dropdownTestStatus: String?
+    private(set) var dropdownTestState: DropdownTestState = .idle
     var models: [LocalModel] = []
     var connectionError: String?
     var connecting = false
     var screenAuthorized = CaptureService.authorized
+    private(set) var accessibilityAuthorized = AXIsProcessTrusted()
     var shortcutConflicts: [CaptureMode] = []
     private var copiedAnswer: Answer?
     var hasCopied: Bool {
@@ -228,10 +229,13 @@ final class WorkspaceModel {
 
     func refreshPermission() {
         screenAuthorized = CaptureService.authorized
+        let accessibility = AXIsProcessTrusted()
+        if accessibilityAuthorized && !accessibility { stopDropdownTest() }
+        accessibilityAuthorized = accessibility
     }
 
     func capture(_ mode: CaptureMode, revealFailure: Bool = true, replacing previous: CaptureDraft? = nil,
-                 onCancellation: (() -> Void)? = nil) {
+                 onCancellation: (() -> Void)? = nil, onCaptureFinished: (() -> Void)? = nil) {
         if mode == .pointer, onPracticeShortcut?() == true { return }
         refreshPermission()
         let preferredPID = NSWorkspace.shared.frontmostApplication.flatMap { app in
@@ -252,6 +256,9 @@ final class WorkspaceModel {
                 guard let selected = await picker.choose() else { throw CancellationError() }
                 region = selected
                 try await Task.sleep(for: .milliseconds(90))
+            }
+            defer {
+                if !Task.isCancelled { onCaptureFinished?() }
             }
             phase = .capturing
             let dropdownPID = mode == .pointer && preferences.dropdowns ? preferredPID : nil
@@ -300,29 +307,33 @@ final class WorkspaceModel {
     }
 
     func testDropdownReader() {
-        guard AXIsProcessTrusted() else {
-            dropdownTestStatus = "Allow Accessibility access for Cap in System Settings."
+        refreshPermission()
+        guard accessibilityAuthorized else {
+            dropdownTestState = .failed("Allow Accessibility access in System Settings.")
             return
         }
         dropdownTest?.cancel()
-        dropdownTestStatus = "Switch to another app and open a dropdown within 8 seconds."
+        let delay = 8.0
+        dropdownTestState = .waiting(Date().addingTimeInterval(delay))
         dropdownTest = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard let self,
                   let app = NSWorkspace.shared.frontmostApplication,
                   app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
-                self?.dropdownTestStatus = "Switch to the app with the dropdown before the test runs."
+                self?.dropdownTestState = .failed("Switch to another app before the countdown ends.")
                 return
             }
             let options = await Self.readDropdownOptions(processID: app.processIdentifier)
             guard !Task.isCancelled else { return }
-            self.dropdownTestStatus = switch options.count {
-            case 0: "Cap couldn’t find an open dropdown."
-            case 1: "Cap read 1 available option."
-            default: "Cap read \(options.count) available options."
-            }
+            self.dropdownTestState = .finished(app.localizedName ?? "the frontmost app", options: options)
             self.logger.info("Accessibility dropdown test found \(options.count, privacy: .public) enabled options.")
         }
+    }
+
+    func stopDropdownTest() {
+        dropdownTest?.cancel()
+        dropdownTest = nil
+        dropdownTestState = .idle
     }
 
     func checkPulseHardware() {
@@ -393,7 +404,7 @@ final class WorkspaceModel {
     }
 
     func finish() {
-        dropdownTest?.cancel()
+        stopDropdownTest()
         cancel()
         hotKeys.stop()
         if let activationObserver {
@@ -492,9 +503,14 @@ final class WorkspaceModel {
                         choices: draft.input.choices, hint: draft.input.hint, pointerContext: draft.input.pointerContext)
     }
 
+    var reviewHasQuestion: Bool {
+        guard let draft = captureDraft, let input = reviewedQuestion else { return false }
+        return draft.hasQuestion(input)
+    }
+
     func answerReviewedCapture() {
         guard phase == .reviewing, let draft = captureDraft, let input = reviewedQuestion,
-              input.hasInput(includesImage: draft.endpoint?.acceptsImages != false) else { return }
+              draft.hasQuestion(input) else { return }
         let source = Question(text: input.text, image: draft.input.image, choices: input.choices, hint: input.hint,
                               pointerContext: input.pointerContext)
         captureDraft = CaptureDraft(input: source, endpoint: draft.endpoint, deep: draft.deep, source: draft.source,
@@ -526,8 +542,7 @@ final class WorkspaceModel {
                 let draft = CaptureDraft(input: input, endpoint: endpoint, deep: deep, source: source,
                                          mayBeClipped: mayBeClipped)
                 captureDraft = draft
-                if previous != nil || draft.requiresReview || preferences.reviewCaptures ||
-                    !input.hasInput(includesImage: endpoint?.acceptsImages != false) {
+                if previous != nil || draft.requiresReview || preferences.reviewCaptures {
                     // This is a new capture, so the job still owns the transition to review.
                     reviewText = draft.input.text
                     reviewIncludesImage = draft.sendsImage
@@ -715,6 +730,13 @@ enum CaptureSource: Equatable {
     case screen, file
 }
 
+enum DropdownTestState {
+    case idle
+    case waiting(Date)
+    case finished(String, options: [String])
+    case failed(String)
+}
+
 struct CaptureDraft {
     let input: Question
     let endpoint: EndpointProfile?
@@ -728,8 +750,12 @@ struct CaptureDraft {
         return (try? endpoint.requiresCaptureReview()) ?? true
     }
 
-    var requiresReview: Bool { mayBeClipped || requiresRemoteApproval }
+    var requiresReview: Bool { mayBeClipped || requiresRemoteApproval || !hasQuestion(input) }
     var sendsImage: Bool { input.image != nil && endpoint?.acceptsImages != false }
+
+    func hasQuestion(_ question: Question) -> Bool {
+        !question.text.isEmpty || (sendsImage && question.image != nil)
+    }
 }
 
 private struct AnswerKey: Equatable {

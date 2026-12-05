@@ -6,6 +6,8 @@ struct CaptureReviewView: View {
     let reselectCapture: () -> Void
 
     @State private var cropping = false
+    @State private var choicesExpanded = true
+    @FocusState private var editingText: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,7 +29,7 @@ struct CaptureReviewView: View {
                 Button(draft.requiresRemoteApproval ? "Send & Answer" : "Answer Capture", action: model.answerReviewedCapture)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(cropping || model.reviewedQuestion?.hasInput(includesImage: draft.sendsImage) != true)
+                    .disabled(cropping || !model.reviewHasQuestion)
                     .accessibilityIdentifier("capture.review.submit")
             }
         }
@@ -88,7 +90,9 @@ struct CaptureReviewView: View {
                 .scrollContentBackground(.hidden)
                 .background(.background, in: RoundedRectangle(cornerRadius: 8))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(.separator).allowsHitTesting(false)
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(editingText ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.separator))
+                        .allowsHitTesting(false)
                 }
                 .overlay(alignment: .topLeading) {
                     if model.reviewText.isEmpty {
@@ -101,8 +105,14 @@ struct CaptureReviewView: View {
                 }
                 .accessibilityLabel("Recognized Text")
                 .accessibilityIdentifier("capture.review.text")
+                .focused($editingText)
             if !draft.input.choices.isEmpty {
-                DisclosureGroup("Dropdown Choices") {
+                if !model.reviewHasQuestion {
+                    Text("Add the question so Cap can choose from these options.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                DisclosureGroup("Dropdown Choices", isExpanded: $choicesExpanded) {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(Array(draft.input.choices.enumerated()), id: \.offset) { index, choice in
                             Text("\(index + 1). \(choice)").textSelection(.enabled)
@@ -144,16 +154,23 @@ private struct CropPreview: View {
             .overlay {
                 if cropping {
                     GeometryReader { proxy in
-                        Rectangle()
-                            .fill(.black.opacity(0.18))
+                        let bounds = CGRect(origin: .zero, size: proxy.size)
+                        let area = CGRect(x: selection.minX * bounds.width, y: selection.minY * bounds.height,
+                                          width: selection.width * bounds.width, height: selection.height * bounds.height)
+                        Path { path in
+                            path.addRect(bounds)
+                            if !area.isEmpty { path.addRect(area) }
+                        }
+                            .fill(.black.opacity(0.46), style: FillStyle(eoFill: true))
                             .overlay(alignment: .topLeading) {
                                 Rectangle()
-                                    .strokeBorder(.white, lineWidth: 2)
-                                    .shadow(radius: 2)
-                                    .frame(width: selection.width * proxy.size.width,
-                                           height: selection.height * proxy.size.height)
-                                    .offset(x: selection.minX * proxy.size.width, y: selection.minY * proxy.size.height)
+                                    .strokeBorder(.white, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                    .shadow(color: .black, radius: 1)
+                                    .frame(width: area.width, height: area.height)
+                                    .offset(x: area.minX, y: area.minY)
                             }
+                            .contentShape(Rectangle())
+                            .drawingGroup()
                             .gesture(DragGesture(minimumDistance: 3).onChanged { drag in
                                 let start = normalized(drag.startLocation, in: proxy.size)
                                 let end = normalized(drag.location, in: proxy.size)
@@ -179,7 +196,11 @@ private struct CropPreview: View {
                 Button("Cancel Crop") { cropping = false }
                     .keyboardShortcut(.cancelAction)
             }
-            Text("Drag over the part you want to keep.").font(.callout).foregroundStyle(.secondary)
+            let width = Int(selection.width * CGFloat(image.width))
+            let height = Int(selection.height * CGFloat(image.height))
+            Text(selection.isEmpty ? "Drag over the part you want to keep." : "\(width) × \(height) px")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
         } else {
             Button("Crop Image…") {
                 selection = .zero

@@ -14,7 +14,7 @@ enum CapApp {
 }
 
 @MainActor
-private final class CapDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+private final class CapDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private let model = WorkspaceModel()
     private lazy var windows = CapWindows(model: model)
     private lazy var status = CapStatusMenu(model: model, windows: windows)
@@ -64,6 +64,26 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, UNUserNotifica
     @objc private func openSettings() { windows.showSettings() }
     @objc private func openImage() { windows.openImage() }
     @objc private func openQuestion() { windows.showQuestion() }
+    @objc private func showLastAnswer() { model.showLastAnswer() }
+
+    @objc private func capture(_ item: NSMenuItem) {
+        guard let value = item.representedObject as? String, let mode = CaptureMode(rawValue: value) else { return }
+        Task { @MainActor in model.capture(mode) }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        for item in menu.items {
+            if item.action == #selector(showLastAnswer) {
+                item.isEnabled = model.lastAnswer != nil
+                continue
+            }
+            guard let value = item.representedObject as? String, let mode = CaptureMode(rawValue: value) else { continue }
+            let shortcut = model.shortcut(for: mode)
+            item.keyEquivalent = shortcut.key
+            item.keyEquivalentModifierMask = shortcut.menuModifiers
+            item.isEnabled = !model.phase.busy
+        }
+    }
 
     private func makeMainMenu() -> NSMenu {
         let main = NSMenu()
@@ -93,6 +113,23 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, UNUserNotifica
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
+
+        let captureItem = NSMenuItem()
+        let capture = NSMenu(title: "Capture")
+        capture.delegate = self
+        capture.autoenablesItems = false
+        for mode in [CaptureMode.pointer, .region, .window, .display] {
+            let item = capture.addItem(withTitle: mode.title, action: #selector(self.capture(_:)), keyEquivalent: "")
+            item.representedObject = mode.rawValue
+            item.target = self
+        }
+        capture.addItem(.separator())
+        let last = capture.addItem(withTitle: "Show Last Answer", action: #selector(showLastAnswer),
+                                   keyEquivalent: CaptureShortcut.lastAnswer.key)
+        last.keyEquivalentModifierMask = CaptureShortcut.lastAnswer.menuModifiers
+        last.target = self
+        captureItem.submenu = capture
+        main.addItem(captureItem)
         return main
     }
 }

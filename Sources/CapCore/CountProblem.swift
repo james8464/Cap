@@ -67,7 +67,7 @@ public struct CountProblem: Codable, Equatable, Sendable {
     /// Accepts only unambiguous questions whose complete constraints match this calculator.
     static func parse(_ text: String) -> CountProblem? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pattern = #"\A(?:[\p{L} .:]{1,60}\n+)?how many\s+([0-9]+)\s*[-–−]?\s*element\s+subsets\s+of\s+(?:\{\s*1\s*,\s*2\s*,\s*(?:…|\.\s*\.\s*\.)\s*,?\s*([0-9]+)\s*\}|(?:the\s+)?integers\s+(?:from\s+)?1\s+to\s+([0-9]+))\s+(?:have\s+no\s+two\s+consecutive\s+integers|have\s+a\s+minimum\s+gap\s+of\s+([0-9]+)(?:\s+between\s+selected\s+numbers)?)\s+and\s+(?:have\s+)?(?:an?\s+)?(?:element\s+)?sum\s+(?:divisible\s+by\s+([0-9]+)|congruent\s+to\s+([0-9]+)\s+modulo\s+([0-9]+))\s*\?(?:\s*give the exact integer and a recurrence that computes it\.?)?\s*\z"#
+        let pattern = #"\A(?:[\p{L} .:]{1,60}\n+)?how many\s+([0-9]+)\s*[-–−]?\s*element\s+subsets\s+of\s+(?:\{\s*1\s*,\s*2\s*,\s*(?:(?:\.\s*){0,3}…(?:\s*\.){0,3}|(?:\.\s*){3,6})\s*,?\s*([0-9]+)\s*\}|(?:the\s+)?integers\s+(?:from\s+)?1\s+to\s+([0-9]+))\s+(?:have\s+no\s+two\s+consecutive\s+integers|have\s+a\s+minimum\s+gap\s+of\s+([0-9]+)(?:\s+between\s+selected\s+numbers)?)\s+and\s+(?:have\s+)?(?:an?\s+)?(?:element\s+)?sum\s+(?:divisible\s+by\s+([0-9]+)|congruent\s+to\s+([0-9]+)\s+modulo\s+([0-9]+))\s*\?(?:\s*give the exact integer and a recurrence that computes it\.?)?\s*\z"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         func number(_ group: Int) -> Int? {

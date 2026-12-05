@@ -162,6 +162,15 @@ final class CapAppTests: XCTestCase {
                        CGRect(x: 0, y: 0, width: 480, height: 320))
     }
 
+    func testDropdownWithoutQuestionWaitsForReview() {
+        let choices = ["NEON", "GOLD", "IRON"]
+        let dropdown = Question(text: "", choices: choices, pointerContext: true)
+        let draft = CaptureDraft(input: dropdown, endpoint: nil, deep: false, source: .screen, mayBeClipped: false)
+        XCTAssertTrue(draft.requiresReview)
+        XCTAssertFalse(draft.hasQuestion(dropdown))
+        XCTAssertTrue(draft.hasQuestion(Question(text: "Which label is second?", choices: choices, pointerContext: true)))
+    }
+
     @MainActor
     func testRemoteImageStaysInReviewAndCanBeCroppedOrDiscarded() async throws {
         let suite = "app.localcap.tests." + UUID().uuidString

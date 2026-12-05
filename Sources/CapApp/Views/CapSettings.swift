@@ -1,4 +1,3 @@
-import ApplicationServices
 import CapCore
 import Observation
 import ServiceManagement
@@ -185,6 +184,8 @@ struct CapSettings: View {
             Section {
                 shortcutRow(.pointer, title: "Answer question at pointer")
                 shortcutRow(.region, title: "Select an area")
+                shortcutRow(.window, title: "Analyze current window")
+                shortcutRow(.display, title: "Analyze full screen")
                 SettingRow("Show last answer") {
                     Text(model.lastAnswerShortcutAvailable ? CaptureShortcut.lastAnswer.description : "Shortcut unavailable")
                         .foregroundStyle(.secondary)
@@ -267,37 +268,30 @@ struct CapSettings: View {
     private var capture: some View {
         @Bindable var preferences = model.preferences
         return Form {
-            Section {
-                SettingRow("Screen & System Audio Recording") {
+            Section("Permissions") {
+                SettingRow("Screen Recording", detail: "Required for screenshots.") {
                     if model.screenAuthorized { permissionOn }
-                    else { Button("Open Settings…", action: CaptureService.requestAccess) }
+                    else { Button("Allow Screen Recording…", action: CaptureService.requestAccess) }
                 }
-                SettingRow("Accessibility", detail: "Optional. Lets Cap read dropdown choices.") {
-                    if AXIsProcessTrusted() { permissionOn }
-                    else { Button("Open Settings…") { CaptureService.openSettings("Privacy_Accessibility") } }
-                }
-                if AXIsProcessTrusted() {
-                    SettingRow("Dropdown reader", detail: model.dropdownTestStatus) {
-                        Button("Test Dropdown Reader", action: model.testDropdownReader)
+                SettingRow("Accessibility", detail: "Only needed for the dropdown reader.") {
+                    if model.accessibilityAuthorized { permissionOn }
+                    else {
+                        Button("Allow Accessibility…") { CaptureService.openSettings("Privacy_Accessibility") }
                     }
                 }
-            } header: {
-                Text("Permissions")
-            } footer: {
-                Button("Troubleshoot…") { showSetup(.permissions) }
-                    .buttonStyle(.link)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Section("Privacy") {
+            Section("Dropdown Reader") {
+                SettingToggle("Read open dropdown choices", detail: "Adds the available choices when you answer a question at the pointer.",
+                              isOn: $preferences.dropdowns)
+                dropdownTestControls
+            }
+            Section("Captures") {
                 SettingToggle("Review local captures before answering",
                               detail: "Check or crop the image and edit recognized text.", isOn: $preferences.reviewCaptures)
-                SettingsDetail(privacySummary)
-                Button("Privacy Policy") { sheet = .privacy }.buttonStyle(.link)
-            }
-            Section {
-                DisclosureGroup("Advanced") {
-                    SettingToggle(model.selectedEndpoint == nil ? "Read text on this Mac" : "Also send the text on screen",
-                                  detail: "Helps Cap read small print.", isOn: $preferences.ocr)
+                Toggle("Include screenshot", isOn: $preferences.imageContext)
+                DisclosureGroup("Image Options") {
+                    SettingToggle("Recognize text on this Mac", detail: "Reads small print before sending the question.",
+                                  isOn: $preferences.ocr)
                     Picker("Screenshot size", selection: $preferences.imageSize) {
                         Text("Compact (1,200 px)").tag(1200)
                         Text("Standard (1,600 px)").tag(1600)
@@ -306,15 +300,56 @@ struct CapSettings: View {
                     Picker("Screenshot quality", selection: $preferences.imageQuality) {
                         ForEach(ScreenshotQuality.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
-                    Toggle("Include screenshot", isOn: $preferences.imageContext)
-                    Toggle("Read open dropdown choices", isOn: $preferences.dropdowns)
-                    shortcutRow(.window, title: "Analyze current window")
-                    shortcutRow(.display, title: "Analyze full screen")
                 }
+            }
+            Section("Privacy") {
+                SettingsDetail(privacySummary)
+                HStack(spacing: 16) {
+                    Button("Privacy Policy") { sheet = .privacy }
+                    Button("Troubleshoot Permissions…") { showSetup(.permissions) }
+                }
+                .buttonStyle(.link)
             }
         }
         .formStyle(.grouped)
         .controlSize(.regular)
+    }
+
+    @ViewBuilder private var dropdownTestControls: some View {
+        switch model.dropdownTestState {
+        case .idle:
+            SettingRow("Test an open dropdown") {
+                Button("Test Dropdown Reader", action: model.testDropdownReader)
+                    .disabled(!model.accessibilityAuthorized)
+            }
+        case .waiting(let deadline):
+            SettingRow("Open a dropdown in another app", detail: "Leave it open until the countdown ends.") {
+                Button("Stop Test", action: model.stopDropdownTest)
+            }
+            ProgressView(timerInterval: deadline.addingTimeInterval(-8)...deadline, countsDown: true)
+                .labelsHidden()
+                .accessibilityLabel("Time left to open a dropdown")
+        case .finished(let app, let options):
+            let optionCount = options.count == 1 ? "1 option" : "\(options.count) options"
+            SettingRow(options.isEmpty ? "No open dropdown found" : "\(optionCount) in \(app)",
+                       detail: options.isEmpty ? "Open a dropdown in \(app) before the countdown ends." : nil) {
+                Button("Test Again", action: model.testDropdownReader)
+            }
+            if !options.isEmpty {
+                DisclosureGroup("Available Choices") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(options.enumerated()), id: \.offset) { index, choice in
+                            Text("\(index + 1). \(choice)").textSelection(.enabled)
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+            }
+        case .failed(let reason):
+            SettingRow("Couldn’t test the dropdown reader", detail: reason) {
+                Button("Test Again", action: model.testDropdownReader)
+            }
+        }
     }
 
     private var history: some View {

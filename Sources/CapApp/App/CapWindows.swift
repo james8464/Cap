@@ -150,6 +150,7 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
     private static let searchItem = NSToolbarItem.Identifier("Cap.SearchSettings")
     private static let answerToolbar = NSToolbar.Identifier("Cap.Answer")
     private static let copyItem = NSToolbarItem.Identifier("Cap.CopyAnswer")
+    private static let selectAreaItem = NSToolbarItem.Identifier("Cap.SelectArea")
     private static let imageItem = NSToolbarItem.Identifier("Cap.OpenImage")
     private static let historyItem = NSToolbarItem.Identifier("Cap.History")
 
@@ -163,7 +164,7 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
             [SettingsPage.general, .answers, .capture, .ai, .history, .guide, .about].map(\.toolbarID)
                 + [.flexibleSpace, Self.searchItem]
         case Self.answerToolbar: [.flexibleSpace, Self.copyItem]
-        default: [Self.imageItem, .flexibleSpace, Self.historyItem]
+        default: [Self.selectAreaItem, Self.imageItem, .flexibleSpace, Self.historyItem]
         }
     }
 
@@ -200,6 +201,8 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
         switch identifier {
         case Self.copyItem:
             (label, symbol, action) = ("Copy Answer", "document.on.document", #selector(copyDisplayedAnswer))
+        case Self.selectAreaItem:
+            (label, symbol, action) = ("Select an Area", "viewfinder", #selector(selectArea))
         case Self.imageItem:
             (label, symbol, action) = ("Open Image…", "photo", #selector(openImage))
         case Self.historyItem:
@@ -221,6 +224,13 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
     }
 
     @objc private func openHistory() { showSettings(at: .history) }
+
+    @objc private func selectArea() {
+        guard !model.phase.busy, model.phase != .reviewing else { return }
+        workspace?.orderOut(nil)
+        let reopen: () -> Void = { [weak self] in self?.showWorkspace() }
+        model.capture(.region, onCancellation: reopen, onCaptureFinished: reopen)
+    }
 
     @objc func openImage() {
         guard !model.phase.busy else { return }

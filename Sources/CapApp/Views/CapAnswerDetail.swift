@@ -161,7 +161,16 @@ struct FloatingAnswerView: View {
                 Spacer()
                 if model.phase.busy {
                     Button("Cancel", role: .cancel, action: model.cancel)
-                } else if model.answer != nil {
+                } else if let answer = model.answer {
+                    if !answer.clipboardText.isEmpty && !model.hasCopied {
+                        Button("Copy Answer", systemImage: "document.on.document", action: model.copyAnswer)
+                            .labelStyle(.iconOnly)
+                            .help("Copy Answer")
+                    } else if model.hasCopied {
+                        Label("Copied", systemImage: "checkmark")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                     Button("Read Full Answer", action: details)
                 }
             }

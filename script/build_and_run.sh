@@ -34,7 +34,7 @@ version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$meta
 build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$metadata")"
 rm -f "$bundle/Contents/Resources/Wallpaper.jpg"
 "$root/script/assemble_bundle.sh" "$built" "$bundle" "$version" "$build"
-codesign --force --sign - "$bundle"
+codesign --force --timestamp=none --sign "${CAP_DEVELOPMENT_SIGN_IDENTITY:--}" "$bundle"
 codesign --verify --strict "$bundle"
 
 case "$mode" in

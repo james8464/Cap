@@ -24,6 +24,15 @@ final class ExactCountingTests: XCTestCase {
         XCTAssertNil(try Answer.exactCount(for: question))
     }
 
+    func testBenchmarkWithMixedEllipsisFromScreenOCR() throws {
+        let question = Question(text: """
+        Combinatorics question
+        How many 11-element subsets of {1, 2, ….., 36} have no two consecutive integers and have an element sum divisible by 7?
+        Give the exact integer and a recurrence that computes it.
+        """)
+        XCTAssertEqual(try Answer.exactCount(for: question)?.calculation?.result, 1_103_735)
+    }
+
     func testAgainstSmallExhaustiveSearch() throws {
         for gap in 1...4 {
             for residue in 0..<5 {

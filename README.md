@@ -48,6 +48,8 @@ You’ll need Xcode. Run this from the project folder.
 
 The script builds and opens the locally signed `dist/Cap.app`. Use `--build-only` to skip launching or `--logs` to see runtime messages. See the [release runbook](RELEASE.md) for universal builds and notarization. The editable icon lives in `Assets/Cap.icon`.
 
+If you have an Apple Development signing identity, set `CAP_DEVELOPMENT_SIGN_IDENTITY` to its name or fingerprint when you build. Reuse that identity for later builds so macOS can recognize the app across updates.
+
 ## Tests
 
 ```sh
