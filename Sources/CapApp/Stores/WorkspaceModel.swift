@@ -252,7 +252,7 @@ final class WorkspaceModel {
             return
         }
         submit(initial: mode == .region ? .selecting : .capturing, reveal: true, revealFailure: revealFailure,
-               source: .screen, replacing: previous, onCancellation: onCancellation) { [self] in
+               source: .screen, replacing: previous, onCancellation: onCancellation) { [self] endpoint in
             var region: ScreenRegion?
             if mode == .region {
                 guard let selected = await picker.choose() else { throw CancellationError() }
@@ -270,15 +270,15 @@ final class WorkspaceModel {
             if dropdownPID != nil {
                 logger.info("Dropdown capture found \(choices.count, privacy: .public) enabled options.")
             }
-            return try await self.prepare(image: image, choices: choices, pointer: mode == .pointer,
+            return try await self.prepare(image: image, endpoint: endpoint, choices: choices, pointer: mode == .pointer,
                                           hint: previous?.input.hint)
         }
     }
 
     func useImage(_ url: URL) {
-        submit(initial: .reading, reveal: true, source: .file) { [self] in
+        submit(initial: .reading, reveal: true, source: .file) { [self] endpoint in
             let image = try await Self.background { try ImageReader.load(url) }
-            return try await self.prepare(image: image)
+            return try await self.prepare(image: image, endpoint: endpoint)
         }
     }
 
@@ -382,7 +382,7 @@ final class WorkspaceModel {
         let text = question
         let hint = hint
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        submit(initial: .analyzing, reveal: false) {
+        submit(initial: .analyzing, reveal: false) { _ in
             Question(text: text, hint: hint)
         }
     }
@@ -486,7 +486,7 @@ final class WorkspaceModel {
         guard let cropped = image.cropping(to: pixels.integral), cropped.width >= 12, cropped.height >= 12 else { return }
         phase = .reading
         runJob(revealFailure: false) { [self] id in
-            let input = try await prepare(image: cropped, choices: draft.input.choices,
+            let input = try await prepare(image: cropped, endpoint: draft.endpoint, choices: draft.input.choices,
                                           pointer: !draft.input.choices.isEmpty, hint: draft.input.hint)
             try Task.checkCancellation()
             guard jobID == id else { return }
@@ -528,7 +528,7 @@ final class WorkspaceModel {
     private func submit(initial: Phase, reveal: Bool, revealFailure: Bool = true, source: CaptureSource? = nil,
                         replacing previous: CaptureDraft? = nil,
                         onCancellation: (() -> Void)? = nil,
-                        operation: @escaping @MainActor () async throws -> Question) {
+                        operation: @escaping @MainActor (EndpointProfile?) async throws -> Question) {
         guard !phase.busy else { return }
         clearWorkspace()
         feedback.stopPulse()
@@ -536,7 +536,7 @@ final class WorkspaceModel {
         let deep = previous?.deep ?? preferences.deep
         let endpoint = previous == nil ? selectedEndpoint : previous?.endpoint
         runJob(revealFailure: reveal && revealFailure, onCancellation: onCancellation) { [self] id in
-            let input = try await operation()
+            let input = try await operation(endpoint)
             try Task.checkCancellation()
             guard jobID == id else { return }
             recognizedText = input.text
@@ -630,12 +630,13 @@ final class WorkspaceModel {
 
     private var mayBeClipped = false
 
-    private func prepare(image: CGImage, choices: [String] = [], pointer: Bool = false, hint: String? = nil) async throws -> Question {
+    private func prepare(image: CGImage, endpoint: EndpointProfile?, choices: [String] = [],
+                         pointer: Bool = false, hint: String? = nil) async throws -> Question {
         try Task.checkCancellation()
         phase = .reading
         currentImage = image
         let ocr = preferences.ocr
-        let includeImage = preferences.imageContext
+        let includeImage = preferences.imageContext && endpoint?.acceptsImages != false
         let imageSize = preferences.imageSize
         let quality = preferences.imageQuality.jpeg
         let hint = hint ?? self.hint
@@ -659,12 +660,15 @@ final class WorkspaceModel {
         } else {
             text = ""
         }
+        guard includeImage else {
+            return Question(text: text, choices: choices, hint: hint, pointerContext: pointer)
+        }
         return try await Self.background {
             try Task.checkCancellation()
             let detail = text.range(of: #"\b(graph|chart|diagram|figure|axis|geometry|table)\b"#,
                                     options: [.regularExpression, .caseInsensitive]) != nil
-            let data = try includeImage ? ImageReader.encode(image, longestEdge: detail ? max(imageSize, 2400) : imageSize,
-                                                             quality: detail ? max(quality, 0.85) : quality) : nil
+            let data = try ImageReader.encode(image, longestEdge: detail ? max(imageSize, 2400) : imageSize,
+                                              quality: detail ? max(quality, 0.85) : quality)
             return Question(text: text, image: data, choices: choices, hint: hint, pointerContext: pointer)
         }
     }

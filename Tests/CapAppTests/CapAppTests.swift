@@ -209,6 +209,38 @@ final class CapAppTests: XCTestCase {
     }
 
     @MainActor
+    func testTextOnlyEndpointKeepsCapturePreviewWithoutEncodingAnUpload() async throws {
+        let suite = "app.localcap.tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = Preferences(defaults: defaults)
+        var endpoint = EndpointProfile()
+        endpoint.address = "https://cap-review.invalid/chat"
+        endpoint.model = "fixture"
+        endpoint.acceptsImages = false
+        preferences.ocr = false
+        preferences.imageContext = true
+        preferences.endpoints = [endpoint]
+        preferences.endpointID = endpoint.id.uuidString
+        let workspace = WorkspaceModel(preferences: preferences)
+        let file = try XCTUnwrap(Bundle.module.url(forResource: "cap-benchmark-input",
+                                                  withExtension: "png", subdirectory: "Fixtures"))
+
+        workspace.useImage(file)
+        try await waitForReview(workspace)
+        XCTAssertEqual(workspace.currentImage?.width, 1420)
+        XCTAssertNil(try XCTUnwrap(workspace.captureDraft).input.image)
+        XCTAssertFalse(workspace.reviewHasQuestion)
+
+        workspace.cropCapture(to: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5))
+        try await waitForReview(workspace)
+        XCTAssertEqual(workspace.currentImage?.width, 710)
+        XCTAssertNil(try XCTUnwrap(workspace.captureDraft).input.image)
+        workspace.reviewText = "A typed question"
+        XCTAssertTrue(workspace.reviewHasQuestion)
+    }
+
+    @MainActor
     private func waitForReview(_ workspace: WorkspaceModel) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while workspace.phase.busy && ContinuousClock.now < deadline {
