@@ -14,7 +14,7 @@ final class EndpointTests: XCTestCase {
         let body = try json(request)
         XCTAssertEqual(body["max_completion_tokens"] as? Int, 2_048)
         let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
-        XCTAssertTrue(try XCTUnwrap(messages.last?["content"]).contains("• B"))
+        XCTAssertTrue(try XCTUnwrap(messages.last?["content"]).contains("2. B"))
         XCTAssertNil(body["max_tokens"])
         XCTAssertEqual(body["reasoning_effort"] as? String, "none")
     }
@@ -26,7 +26,8 @@ final class EndpointTests: XCTestCase {
         let request = try EndpointClient.makeRequest(question, profile: sample(.chat), key: nil, deep: false)
         let messages = try XCTUnwrap(try json(request)["messages"] as? [[String: String]])
         let content = try XCTUnwrap(messages.last?["content"])
-        XCTAssertTrue(content.contains("• NEON-5F2A\n• GOLD-6D9A"))
+        XCTAssertTrue(content.contains("1. NEON-5F2A\n2. GOLD-6D9A"))
+        XCTAssertTrue(content.contains("Select one enabled dropdown choice"))
     }
 
     func testResponsesIncludesImageAndDisablesStorage() throws {

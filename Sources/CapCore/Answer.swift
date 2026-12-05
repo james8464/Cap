@@ -1,6 +1,8 @@
 import Foundation
 
 public struct Question: Sendable {
+    public static let maximumDropdownOptions = 30
+
     public let text: String
     public let image: Data?
     public let choices: [String]
@@ -119,6 +121,18 @@ public struct Answer: Codable, Equatable, Sendable {
                       calculation: calculation, incomplete: incomplete)
     }
 
+    func matchingDropdownOptions(_ options: [String]) -> Answer {
+        guard !options.isEmpty else { return self }
+        let label = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = options.indices.filter { options[$0].caseInsensitiveCompare(label) == .orderedSame }
+        let index = matches.count == 1 ? matches.first : nil
+        let match = index.map { options[$0] }
+        return Answer(summary: match ?? summary, explanation: explanation, choices: match.map { [$0] } ?? choices,
+                      model: model, calculation: calculation, incomplete: incomplete, menuBarText: match ?? menuBarText,
+                      figureReading: figureReading, confidence: index == nil ? nil : confidence, steps: steps,
+                      kind: .dropdown, dropdownPosition: index.map { $0 + 1 }, evidence: evidence, assumptions: assumptions)
+    }
+
     public var clipboardText: String {
         [summary, explanation].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
@@ -139,14 +153,16 @@ public struct Answer: Codable, Equatable, Sendable {
         if kind == .trueFalse || kind == nil && choices.isEmpty, let booleanAnswer {
             return [booleanAnswer ? 1 : 2]
         }
-        if kind == .dropdown, let dropdownPosition, (1...26).contains(dropdownPosition) {
+        if kind == .dropdown {
+            guard let dropdownPosition,
+                  (1...Question.maximumDropdownOptions).contains(dropdownPosition) else { return [] }
             return [dropdownPosition]
         }
         let counts = choices.compactMap(Self.pulseCount)
         if !choices.isEmpty && kind != .openEnded {
             return counts.count == choices.count ? counts : []
         }
-        if kind == .multipleChoice || kind == .multipleSelect || kind == .dropdown || kind == .trueFalse {
+        if kind == .multipleChoice || kind == .multipleSelect || kind == .trueFalse {
             return []
         }
         return directAnswer.isEmpty ? [] : [1]
@@ -258,7 +274,15 @@ extension Question {
             context += includesImage ? "Screen text from OCR (may contain mistakes):\n" + text : text
         }
         if !choices.isEmpty {
-            context += "\n\nVisible dropdown choices:\n" + choices.map { "• " + $0 }.joined(separator: "\n")
+            let rows = choices.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+            context += """
+
+
+            Visible dropdown choices in screen order:
+            \(rows)
+
+            Select one enabled dropdown choice that answers the question. Use dropdown as question_type, the exact label as answer, and its row number as dropdown_option_index.
+            """
         }
         if !hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             context += "\n\nUser direction: " + hint

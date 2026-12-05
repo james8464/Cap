@@ -213,7 +213,7 @@ public struct EndpointClient: Sendable {
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw EndpointError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else { throw EndpointError.response(http.statusCode) }
-        return try Self.decode(data, profile: profile)
+        return try Self.decode(data, profile: profile).matchingDropdownOptions(question.choices)
     }
 
     private static func probeImage() throws -> Data {

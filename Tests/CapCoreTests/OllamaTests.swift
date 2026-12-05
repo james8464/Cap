@@ -59,6 +59,40 @@ final class OllamaTests: XCTestCase {
         }
     }
 
+    func testVisibleDropdownUsesMatchedLabelAndPositionForFeedback() throws {
+        let response = try Answer.parse(
+            #"{"question_type":"open_ended","answer":"gold-6d9a","dropdown_option_index":1,"confidence":0.9}"#,
+            model: "fixture", calculation: nil)
+        let answer = response.matchingDropdownOptions(["NEON-5F2A", "GOLD-6D9A", "IRON-8C4B"])
+        XCTAssertEqual(answer.kind, .dropdown)
+        XCTAssertEqual(answer.summary, "GOLD-6D9A")
+        XCTAssertEqual(answer.choices, ["GOLD-6D9A"])
+        XCTAssertEqual(answer.capsLockPulses, [2])
+        XCTAssertNil(answer.automaticClipboardText)
+        XCTAssertEqual(response.matchingDropdownOptions([]), response)
+    }
+
+    func testUnmatchedAndAmbiguousDropdownAnswersRequireReview() throws {
+        let response = try Answer.parse(
+            #"{"question_type":"dropdown","answer":"B","choices":["B"],"dropdown_option_index":2,"confidence":0.9}"#,
+            model: "fixture", calculation: nil)
+        for options in [["Copper", "Gold"], ["B", "B"]] {
+            let answer = response.matchingDropdownOptions(options)
+            XCTAssertTrue(answer.requiresReview)
+            XCTAssertNil(answer.dropdownPosition)
+            XCTAssertNil(answer.automaticClipboardText)
+            XCTAssertTrue(answer.capsLockPulses.isEmpty)
+        }
+    }
+
+    func testDropdownPulsesUseRowNumbersInsteadOfLetterLabels() {
+        let response = Answer(summary: "A", explanation: "", choices: ["A"], model: "fixture",
+                              confidence: 0.9, kind: .dropdown, dropdownPosition: 31)
+        let visibleOptions = (1...29).map { "Option \($0)" } + ["A"]
+        XCTAssertEqual(response.matchingDropdownOptions(visibleOptions).capsLockPulses, [30])
+        XCTAssertTrue(response.capsLockPulses.isEmpty)
+    }
+
     func testStructuredReplyAcceptsArrayAndDecimalAnswers() throws {
         let compound = try Answer.parse(
             #"{ "question_type": "ordering", "answer": ["C", "A", "B"], "choices": ["C", "A", "B"], "confidence": 0.9 }"#,

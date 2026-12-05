@@ -96,6 +96,7 @@ public struct Ollama: Sendable {
             if calls.isEmpty {
                 return try Answer.parse(response.message.content, model: response.model ?? model.name,
                                         calculation: calculation, incomplete: response.doneReason == "length")
+                    .matchingDropdownOptions(question.choices)
             }
             guard calculationTool, step < 2, calls.count <= 3 else { throw InferenceError.tooManyTools }
             messages.append(response.message)

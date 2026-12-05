@@ -1,4 +1,5 @@
 import ApplicationServices
+import CapCore
 import Foundation
 
 enum DropdownReader {
@@ -13,7 +14,7 @@ enum DropdownReader {
         func choices(in menu: AXUIElement, allowRows: Bool = false) -> [String] {
             let visible = children(menu, attribute: kAXVisibleChildrenAttribute)
             let options = visible.isEmpty ? children(menu) : visible
-            return options.prefix(30).compactMap { option in
+            return options.prefix(Question.maximumDropdownOptions).compactMap { option in
                 guard remaining(), let role = value(option, kAXRoleAttribute) as? String,
                       role == (kAXMenuItemRole as String) ||
                       (allowRows && [kAXRowRole as String, kAXCellRole as String].contains(role)),
