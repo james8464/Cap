@@ -38,15 +38,8 @@ public enum InferenceError: LocalizedError {
 
 public struct Ollama: Sendable {
     private static let endpoint = URL(string: "http://127.0.0.1:11434")!
-    private let session: URLSession
 
-    public init() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 360
-        configuration.timeoutIntervalForResource = 420
-        configuration.connectionProxyDictionary = [:]
-        session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
-    }
+    public init() {}
 
     public func models() async throws -> [LocalModel] {
         let response: Tags = try await request("api/tags")
@@ -136,27 +129,18 @@ public struct Ollama: Sendable {
         } else {
             request.timeoutInterval = 5
         }
-        let (data, response): (Data, URLResponse)
+        let (data, response): (Data, HTTPURLResponse)
         do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError where error.code == .cancelled || Task.isCancelled {
-            throw CancellationError()
-        } catch let error as URLError where [.cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet].contains(error.code) {
+            (data, response) = try await InferenceHTTP.data(for: request)
+        } catch let error as URLError where [.badServerResponse, .cannotConnectToHost, .networkConnectionLost,
+                                             .notConnectedToInternet].contains(error.code) {
             throw InferenceError.offline
         }
-        guard let http = response as? HTTPURLResponse else { throw InferenceError.offline }
-        guard (200..<300).contains(http.statusCode) else {
+        guard (200..<300).contains(response.statusCode) else {
             let error = try? JSONDecoder().decode(ServerError.self, from: data)
-            throw InferenceError.server(error?.error ?? "Ollama returned HTTP \(http.statusCode).")
+            throw InferenceError.server(error?.error ?? "Ollama returned HTTP \(response.statusCode).")
         }
         return try JSONDecoder().decode(Response.self, from: data)
-    }
-
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
     }
 
     private struct Tags: Decodable { let models: [LocalModel] }

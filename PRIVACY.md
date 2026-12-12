@@ -8,6 +8,8 @@ Cap keeps screenshot data in memory while it prepares the question or displays i
 
 When you choose a remote endpoint in Models, Cap asks you to review each screen capture or imported image before sending its text, dropdown choices, instructions, or image. You can edit the recognized text, crop the image, or exclude it. A typed question goes to the currently selected endpoint when you submit it. The optional connection test sends a synthetic question and, when enabled, a generated test image. Your provider’s policies and account terms apply to requests.
 
+Model requests use the credentials you configure. Cap rejects HTTP redirects and disables cookies, the HTTP response cache, and automatic credential storage for model requests.
+
 ## Data on your Mac
 
 - Cap stores preferences and endpoint settings in macOS preferences. It stores endpoint API keys in your Mac’s Keychain.

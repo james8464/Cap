@@ -383,7 +383,7 @@ final class WorkspaceModel {
         let hint = hint
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         submit(initial: .analyzing, reveal: false) { _ in
-            Question(text: text, hint: hint)
+            PreparedQuestion(input: Question(text: text, hint: hint), mayBeClipped: false)
         }
     }
 
@@ -486,10 +486,11 @@ final class WorkspaceModel {
         guard let cropped = image.cropping(to: pixels.integral), cropped.width >= 12, cropped.height >= 12 else { return }
         phase = .reading
         runJob(revealFailure: false) { [self] id in
-            let input = try await prepare(image: cropped, endpoint: draft.endpoint, choices: draft.input.choices,
-                                          pointer: !draft.input.choices.isEmpty, hint: draft.input.hint)
+            let prepared = try await prepare(image: cropped, endpoint: draft.endpoint, choices: draft.input.choices,
+                                             pointer: !draft.input.choices.isEmpty, hint: draft.input.hint)
             try Task.checkCancellation()
             guard jobID == id else { return }
+            let input = prepared.input
             captureDraft = CaptureDraft(input: input, endpoint: draft.endpoint, deep: draft.deep, source: draft.source,
                                         mayBeClipped: false, includeImage: draft.includeImage)
             recognizedText = input.text
@@ -528,7 +529,7 @@ final class WorkspaceModel {
     private func submit(initial: Phase, reveal: Bool, revealFailure: Bool = true, source: CaptureSource? = nil,
                         replacing previous: CaptureDraft? = nil,
                         onCancellation: (() -> Void)? = nil,
-                        operation: @escaping @MainActor (EndpointProfile?) async throws -> Question) {
+                        operation: @escaping @MainActor (EndpointProfile?) async throws -> PreparedQuestion) {
         guard !phase.busy else { return }
         clearWorkspace()
         feedback.stopPulse()
@@ -536,13 +537,14 @@ final class WorkspaceModel {
         let deep = previous?.deep ?? preferences.deep
         let endpoint = previous == nil ? selectedEndpoint : previous?.endpoint
         runJob(revealFailure: reveal && revealFailure, onCancellation: onCancellation) { [self] id in
-            let input = try await operation(endpoint)
+            let prepared = try await operation(endpoint)
             try Task.checkCancellation()
             guard jobID == id else { return }
+            let input = prepared.input
             recognizedText = input.text
             if let source {
                 let draft = CaptureDraft(input: input, endpoint: endpoint, deep: deep, source: source,
-                                         mayBeClipped: mayBeClipped)
+                                         mayBeClipped: prepared.mayBeClipped)
                 captureDraft = draft
                 if previous != nil || draft.requiresReview || preferences.reviewCaptures {
                     // This is a new capture, so the job still owns the transition to review.
@@ -628,10 +630,8 @@ final class WorkspaceModel {
         return result
     }
 
-    private var mayBeClipped = false
-
     private func prepare(image: CGImage, endpoint: EndpointProfile?, choices: [String] = [],
-                         pointer: Bool = false, hint: String? = nil) async throws -> Question {
+                         pointer: Bool = false, hint: String? = nil) async throws -> PreparedQuestion {
         try Task.checkCancellation()
         phase = .reading
         currentImage = image
@@ -641,6 +641,7 @@ final class WorkspaceModel {
         let quality = preferences.imageQuality.jpeg
         let hint = hint ?? self.hint
         let text: String
+        var mayBeClipped = false
         if ocr {
             do {
                 let recognition = try await ImageReader.recognizeLayout(image)
@@ -660,17 +661,20 @@ final class WorkspaceModel {
         } else {
             text = ""
         }
-        guard includeImage else {
-            return Question(text: text, choices: choices, hint: hint, pointerContext: pointer)
-        }
-        return try await Self.background {
-            try Task.checkCancellation()
-            let detail = text.range(of: #"\b(graph|chart|diagram|figure|axis|geometry|table)\b"#,
-                                    options: [.regularExpression, .caseInsensitive]) != nil
-            let data = try ImageReader.encode(image, longestEdge: detail ? max(imageSize, 2400) : imageSize,
+        let encodedImage: Data?
+        if includeImage {
+            encodedImage = try await Self.background {
+                try Task.checkCancellation()
+                let detail = text.range(of: #"\b(graph|chart|diagram|figure|axis|geometry|table)\b"#,
+                                        options: [.regularExpression, .caseInsensitive]) != nil
+                return try ImageReader.encode(image, longestEdge: detail ? max(imageSize, 2400) : imageSize,
                                               quality: detail ? max(quality, 0.85) : quality)
-            return Question(text: text, image: data, choices: choices, hint: hint, pointerContext: pointer)
+            }
+        } else {
+            encodedImage = nil
         }
+        let input = Question(text: text, image: encodedImage, choices: choices, hint: hint, pointerContext: pointer)
+        return PreparedQuestion(input: input, mayBeClipped: mayBeClipped)
     }
 
     private nonisolated static func readDropdownOptions(processID: pid_t?) async -> [String] {
@@ -688,7 +692,6 @@ final class WorkspaceModel {
         captureDraft = nil
         reviewText = ""
         reviewIncludesImage = false
-        mayBeClipped = false
         isSampleAnswer = false
         currentImage = nil
         answer = nil
@@ -762,6 +765,11 @@ struct CaptureDraft {
     func hasQuestion(_ question: Question) -> Bool {
         !question.text.isEmpty || (sendsImage && question.image != nil)
     }
+}
+
+private struct PreparedQuestion {
+    let input: Question
+    let mayBeClipped: Bool
 }
 
 private struct AnswerKey: Equatable {

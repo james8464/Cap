@@ -73,12 +73,7 @@ public struct EndpointProfile: Codable, Equatable, Identifiable, Sendable {
     public init() {}
 
     public func requiresCaptureReview() throws -> Bool {
-        !Self.isLoopback(try validatedURL().host?.lowercased())
-    }
-
-    private static func isLoopback(_ host: String?) -> Bool {
-        guard let host else { return false }
-        return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+        !InferenceHTTP.isLoopback(try validatedURL().host)
     }
 
     public func validatedURL() throws -> URL {
@@ -94,13 +89,13 @@ public struct EndpointProfile: Codable, Equatable, Identifiable, Sendable {
             resolvedAddress = address
         }
         guard let parts = URLComponents(string: resolvedAddress),
-              let host = parts.host?.lowercased(), !host.isEmpty,
+              let host = parts.host, !host.isEmpty,
               parts.user == nil, parts.password == nil, parts.fragment == nil,
               parts.queryItems?.allSatisfy({ $0.name.lowercased() == "api-version" }) != false,
               let url = parts.url else {
             throw EndpointError.invalidAddress
         }
-        let loopback = Self.isLoopback(host)
+        let loopback = InferenceHTTP.isLoopback(host)
         guard parts.scheme?.lowercased() == "https" || (loopback && parts.scheme?.lowercased() == "http") else {
             throw EndpointError.invalidAddress
         }
@@ -157,17 +152,10 @@ public struct EndpointVerification: Equatable, Sendable {
 }
 
 public struct EndpointClient: Sendable {
-    private let session: URLSession
-
-    public init() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 360
-        configuration.timeoutIntervalForResource = 420
-        session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
-    }
+    public init() {}
 
     public func answer(_ question: Question, profile: EndpointProfile, key: String?, deep: Bool) async throws -> Answer {
-        try await answer(question, profile: profile, key: key, deep: deep, timeout: 360)
+        try await answer(question, profile: profile, key: key, deep: deep, timeout: InferenceHTTP.requestTimeout)
     }
 
     public func verify(profile: EndpointProfile, key: String?) async throws -> EndpointVerification {
@@ -199,20 +187,18 @@ public struct EndpointClient: Sendable {
                         timeout: TimeInterval) async throws -> Answer {
         var request = try Self.makeRequest(question, profile: profile, key: key, deep: deep)
         request.timeoutInterval = timeout
-        let (data, response): (Data, URLResponse)
+        let (data, response): (Data, HTTPURLResponse)
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await InferenceHTTP.data(for: request)
         } catch let error as URLError {
-            if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
             if error.code == .timedOut { throw EndpointError.timedOut }
+            if error.code == .badServerResponse { throw EndpointError.invalidResponse }
             if [.cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet].contains(error.code) {
                 throw EndpointError.unavailable
             }
             throw error
         }
-        try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse else { throw EndpointError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw EndpointError.response(http.statusCode) }
+        guard (200..<300).contains(response.statusCode) else { throw EndpointError.response(response.statusCode) }
         return try Self.decode(data, profile: profile).matchingDropdownOptions(question.choices)
     }
 
@@ -351,12 +337,5 @@ public struct EndpointClient: Sendable {
     private static func textBlocks(_ value: Any?, type: String) -> String {
         (value as? [[String: Any]] ?? []).filter { $0["type"] as? String == type }
             .compactMap { $0["text"] as? String }.joined(separator: "\n")
-    }
-
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
     }
 }

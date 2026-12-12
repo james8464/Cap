@@ -26,12 +26,12 @@ The script signs with Hardened Runtime and a secure timestamp. It submits a ZIP 
 
 ## Release smoke test
 
-Before distributing the public ZIP, try the downloaded archive on a clean user account. Launch Cap, work through setup, import an image, and exercise the capture shortcuts with the required macOS permissions. Check the original clipboard, the answer in the menu bar, and an optional notification. Verify the supported Mac architectures and the minimum macOS version on suitable systems. The [feature audit](CAP-FEATURE-AUDIT.md) lists the earlier hardware and settings checks.
+Before distributing the public ZIP, try the downloaded archive on a clean user account. Launch Cap, work through setup, import an image, and exercise the capture shortcuts with the required macOS permissions. Check clipboard restoration, the answer in the menu bar, and an optional notification. Test both supported Mac architectures and the minimum macOS version on suitable systems.
 
 See [Privacy](PRIVACY.md) for what Cap processes locally and what it sends to an endpoint you configure.
 
 ## Current candidate
 
-The `1.0 (1)` candidate passed checksum, bundle metadata, Hardened Runtime signature, and ZIP extraction checks. Both executable slices declare macOS 14. The extracted app launched on Apple silicon with macOS 27.2.1, showed first-run setup, found local Ollama, and answered the synthetic image with **1,103,735**. All 30 production-configuration tests passed, including both live local Ollama routes.
+The `1.0 (3)` candidate passed checksum, bundle metadata, Hardened Runtime signature, and ZIP extraction checks. Both executable slices declare macOS 14. The extracted app launched on Apple silicon with macOS 27.2.1. The first benchmark import opened capture review when text recognition was unavailable. A second import recognized the text and returned **1,103,735**. The production test suite had 42 passes, including live local Ollama text, OpenAI-compatible text, and vision checks. The hosted OpenCode test was skipped.
 
 The candidate is ad-hoc signed, and Gatekeeper rejected it as a distribution artifact. This Mac has no valid Developer ID Application signing identity. Apple notarization and the post-notarization Gatekeeper assessment remain pending. The Intel executable and macOS 14 runtime were not exercised on this Mac.

@@ -177,6 +177,19 @@ final class EndpointTests: XCTestCase {
                                                            profile: profile, key: "sample", deep: true))
     }
 
+    func testInferenceSessionsDoNotStoreCookiesOrCredentials() throws {
+        let local = InferenceHTTP.session(for: try XCTUnwrap(URL(string: "http://[::1]:11434")))
+        let remote = InferenceHTTP.session(for: try XCTUnwrap(URL(string: "https://example.org/inference")))
+        XCTAssertFalse(local === remote)
+        for session in [local, remote] {
+            let configuration = session.configuration
+            XCTAssertFalse(configuration.httpShouldSetCookies)
+            XCTAssertNil(configuration.httpCookieStorage)
+            XCTAssertNil(configuration.urlCredentialStorage)
+            XCTAssertNil(configuration.urlCache)
+        }
+    }
+
     private func sample(_ api: EndpointAPI, auth: EndpointAuth = .none) -> EndpointProfile {
         var profile = EndpointProfile()
         profile.name = "Fixture"
