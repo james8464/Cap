@@ -4,6 +4,16 @@ Cap lives in your Mac’s menu bar. Point at a question and press Control–Opti
 
 Cap is free and has no account. It uses Ollama on your Mac by default. Some counting problems can go straight to Cap’s built-in calculator.
 
+## Try a screenshot locally
+
+![Counting problem about nonconsecutive subsets and divisibility by seven](Tests/CapAppTests/Fixtures/cap-benchmark-input.png)
+
+1. [Open this screenshot](Tests/CapAppTests/Fixtures/cap-benchmark-input.png) in Cap or use Control–Option–S to select the question. Check that the recognised text includes **11**, **36**, **no two consecutive** and **divisible by 7**.
+2. The built-in counter should return **1,103,735**. It counts subsets by tracking how many numbers remain and the sum modulo seven. [See the exact-answer and unsupported-constraint tests](Tests/CapCoreTests/ExactCountingTests.swift).
+3. For a separate local model demonstration, select **Ollama on this Mac** and ask “Why does choosing the number 36 rule out 35?” Check that the explanation cites the consecutive-number restriction. The numerical answer above comes from the calculator. Model explanations vary.
+
+Use a local endpoint when reviewing private material. [What leaves the Mac](PRIVACY.md)
+
 ## First run
 
 Cap needs macOS 14 or later. Move the app to Applications before granting permissions or setting it to open at login.
