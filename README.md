@@ -1,8 +1,8 @@
 # Cap
 
-Cap lives in your Mac’s menu bar. Point at a question and press Control–Option–C. If the question spans a graph or a big table, press Control–Option–S and drag around the whole thing. You can also type a question or open an image from the Cap menu.
+Cap reads questions from your Mac screen. Point at a question and press **Control–Option–C**. For a graph or table, press **Control–Option–S** and drag around the whole problem. Check the recognised text before asking for an answer.
 
-Cap is free and has no account. It uses Ollama on your Mac by default. Some counting problems can go straight to Cap’s built-in calculator.
+Cap uses Ollama locally by default. A built-in calculator can solve some counting problems without calling a model. You can also type a question or open an image from the menu bar. Cap is free and needs no account.
 
 ## Try a screenshot locally
 
@@ -10,7 +10,7 @@ Cap is free and has no account. It uses Ollama on your Mac by default. Some coun
 
 1. [Open this screenshot](Tests/CapAppTests/Fixtures/cap-benchmark-input.png) in Cap or use Control–Option–S to select the question. Check that the recognised text includes **11**, **36**, **no two consecutive** and **divisible by 7**.
 2. The built-in counter should return **1,103,735**. It counts subsets by tracking how many numbers remain and the sum modulo seven. [See the exact-answer and unsupported-constraint tests](Tests/CapCoreTests/ExactCountingTests.swift).
-3. For a separate local model demonstration, select **Ollama on this Mac** and ask “Why does choosing the number 36 rule out 35?” Check that the explanation cites the consecutive-number restriction. The numerical answer above comes from the calculator. Model explanations vary.
+3. To check the reasoning, select **Ollama on this Mac** and ask “Why does choosing the number 36 rule out 35?” Check that the explanation cites the consecutive-number restriction. The numerical answer above comes from the calculator. Model explanations vary.
 
 Use a local endpoint when reviewing private material. [What leaves the Mac](PRIVACY.md)
 
