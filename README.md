@@ -4,6 +4,12 @@ Cap reads questions from your Mac screen. Point at a question and press **Contro
 
 Cap uses Ollama locally by default. A built-in calculator can solve some counting problems without calling a model. You can also type a question or open an image from the menu bar. Cap is free and needs no account.
 
+## Try a question without a model
+
+Open **Settings → Guide → Calculator**. The first example is the same question as the screenshot below. Change 36 to 35 and watch the count update. If you’ve asked a model the same question, enter its final number under **Compare another answer**. Cap shows the difference and clears the comparison when you edit the question.
+
+**Check by hand** has just three valid pairs. **Extra condition** adds a rule the calculator can’t handle. Try removing “and contain 5” to see why it matters. All three use the [same calculator](Sources/CapCore/CountingPractice.swift) as typed questions. The practice box never calls a model, captures your screen or writes to history.
+
 ## Try a screenshot locally
 
 ![Counting problem about nonconsecutive subsets and divisibility by seven](Tests/CapAppTests/Fixtures/cap-benchmark-input.png)
@@ -69,4 +75,4 @@ CAP_LIVE_TEST=1 swift test
 
 The first command runs the local test suite. The second also tries both Ollama APIs on this Mac. Set `CAP_LIVE_VISION_MODEL` to an installed vision model to try the generated image probe. The OpenCode test uses synthetic questions and runs when `CAP_OPENCODE_API_KEY` is supplied to the test process.
 
-The included screenshot benchmark asks a counting question with an independently checked answer of **1,103,735**. The calculator tests also compare smaller cases against exhaustive enumeration.
+The included screenshot benchmark asks a counting question with an independently checked answer of **1,103,735**. The calculator tests also compare smaller cases against exhaustive enumeration. Run `swift test --filter CountingPracticeTests` for the [Guide examples, unsupported questions and number comparisons](Tests/CapCoreTests/CountingPracticeTests.swift).
