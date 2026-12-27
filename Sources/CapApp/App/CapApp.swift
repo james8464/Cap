@@ -61,6 +61,8 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         model.finish()
     }
 
+    @objc private func openHistory() { windows.showSettings(at: .history) }
+    @objc private func openGuide() { windows.showSettings(at: .guide) }
     @objc private func openSettings() { windows.showSettings() }
     @objc private func openImage() { windows.openImage() }
     @objc private func openQuestion() { windows.showQuestion() }
@@ -91,15 +93,19 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         let app = NSMenu(title: "Cap")
         let settings = app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
-        let question = app.addItem(withTitle: "Ask a Question…", action: #selector(openQuestion), keyEquivalent: "n")
-        question.target = self
-        let image = app.addItem(withTitle: "Open Question Image…", action: #selector(openImage), keyEquivalent: "o")
-        image.target = self
-        app.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         app.addItem(.separator())
         app.addItem(withTitle: "Quit Cap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = app
         main.addItem(appItem)
+
+        let file = NSMenu(title: "File")
+        file.addItem(withTitle: "New Question", action: #selector(openQuestion), keyEquivalent: "n").target = self
+        file.addItem(withTitle: "Open Image…", action: #selector(openImage), keyEquivalent: "o").target = self
+        file.addItem(.separator())
+        file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let fileItem = NSMenuItem()
+        fileItem.submenu = file
+        main.addItem(fileItem)
 
         let editItem = NSMenuItem()
         let edit = NSMenu(title: "Edit")
@@ -131,6 +137,22 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         last.target = self
         captureItem.submenu = capture
         main.addItem(captureItem)
+        let history = capture.addItem(withTitle: "Answer History", action: #selector(openHistory), keyEquivalent: "y")
+        history.target = self
+        let helpItem = NSMenuItem()
+        let help = NSMenu(title: "Help")
+        help.addItem(withTitle: "Cap Help", action: #selector(openGuide), keyEquivalent: "?").target = self
+        helpItem.submenu = help
+        main.addItem(helpItem)
         return main
+    }
+}
+
+extension CapDelegate: NSMenuItemValidation {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(openQuestion), #selector(openImage): !model.phase.busy && model.phase != .reviewing
+        default: true
+        }
     }
 }

@@ -51,20 +51,20 @@ struct AnswerContent: View {
     @ViewBuilder private var headline: some View {
         if !answer.summary.isEmpty {
             Text(markdown(answer.summary))
-                .font((answer.summary.utf8.count > 140 ? Font.title2 : .largeTitle).weight(.semibold))
+                .font((answer.summary.utf8.count > 140 ? Font.title3 : .title2).weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("answer.summary")
         }
         HStack(spacing: 12) {
             if let choice = answer.choiceLabel {
-                Label(choice, systemImage: "checklist")
+                Text(choice)
                     .fontWeight(.medium)
                     .foregroundStyle(.primary)
             }
             if answer.isCalculated {
                 Label("Calculated", systemImage: "function")
             } else if !answer.model.isEmpty {
-                Label(answer.model, systemImage: "cpu")
+                Text(answer.model)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(answer.model)

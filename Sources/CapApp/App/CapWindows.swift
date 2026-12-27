@@ -1,14 +1,14 @@
 import AppKit
 import CapCore
+import Observation
 import SwiftUI
 
 @MainActor
-final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
+final class CapWindows: NSObject, NSToolbarDelegate {
     private let model: WorkspaceModel
     private let navigation = SettingsNavigation()
     private let setup = SetupNavigation()
     private var settings: NSWindow?
-    private weak var settingsSearch: NSSearchToolbarItem?
     private var welcome: NSWindow?
     private var detail: NSWindow?
     private var displayedAnswer: Answer?
@@ -22,58 +22,21 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
     func showSettings(at page: SettingsPage? = nil) {
         if settings == nil {
             settings = makeWindow(
-                navigation.page.rawValue, size: CGSize(width: 690, height: 540), autosave: "CapPreferences",
-                style: [.titled, .closable, .resizable], minimum: CGSize(width: 620, height: 420),
+                "Settings", size: CGSize(width: 820, height: 562), autosave: "CapSettingsSidebar",
+                minimum: CGSize(width: 752, height: 430),
                 content: CapSettings(model: model, navigation: navigation, showSetup: { [weak self] step in
                     self?.showSetup(at: step)
-                }, showAnswer: { [weak self] answer in self?.showAnswer(answer) }, showPage: { [weak self] page in
-                    self?.selectSettingsPage(page)
-                })
+                }, showAnswer: { [weak self] answer in self?.showAnswer(answer) })
             )
-            let toolbar = NSToolbar(identifier: Self.settingsToolbar)
-            toolbar.delegate = self
-            toolbar.displayMode = .iconAndLabel
-            settings?.toolbarStyle = .preference
-            settings?.toolbar = toolbar
-            settings?.standardWindowButton(.zoomButton)?.isEnabled = false
-            settings?.collectionBehavior.remove(.fullScreenPrimary)
-            selectSettingsPage(navigation.page)
+            settings?.toolbarStyle = .unified
         }
-        if let page { selectSettingsPage(page) }
-        else if settings?.isVisible != true { selectSettingsPage(navigation.page) }
+        if let page { navigation.select(page) }
+        else if settings?.isVisible != true { navigation.search = "" }
         show(settings)
     }
 
-    private func selectSettingsPage(_ page: SettingsPage) {
-        navigation.page = page
-        navigation.search = ""
-        settingsSearch?.searchField.stringValue = ""
-        settingsSearch?.endSearchInteraction()
-        settings?.title = page.rawValue
-        settings?.toolbar?.selectedItemIdentifier = page.toolbarID
-    }
-
-    func controlTextDidChange(_ notification: Notification) {
-        guard let field = notification.object as? NSSearchField else { return }
-        navigation.search = field.stringValue
-    }
-
-    @objc private func submitSettingsSearch(_ field: NSSearchField) {
-        navigation.search = field.stringValue
-        guard !navigation.search.isEmpty,
-              let page = SettingsPage.allCases.first(where: { $0.matches(navigation.search) }) else { return }
-        selectSettingsPage(page)
-    }
-
-    @objc private func switchSettingsPane(_ item: NSToolbarItem) {
-        if let page = SettingsPage.allCases.first(where: { $0.toolbarID == item.itemIdentifier }) {
-            selectSettingsPage(page)
-        }
-    }
-
     func showSetup(at step: SetupStep) {
-        setup.step = step
-        setup.hasPracticed = false
+        setup.start(at: step)
         if welcome == nil {
             let window = makeWindow(
                 "Cap Setup", size: CGSize(width: 500, height: 414),
@@ -83,11 +46,11 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
                 }, readAnswer: { [weak self] in
                     guard let self, let answer = self.model.answer else { return }
                     self.showAnswer(answer)
-                }, onFinish: { [weak self] completed in
+                }, onFinish: { [weak self] openQuestion in
                     guard let self else { return }
                     self.model.preferences.completedSetup = true
                     self.welcome?.close()
-                    if completed { self.showSettings() }
+                    if openQuestion { self.showQuestion() }
                 })
             )
             welcome = window
@@ -124,7 +87,8 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
     func showWorkspace() {
         if workspace == nil {
             workspace = makeWindow(
-                "Cap", size: CGSize(width: 740, height: 540), autosave: "CapQuestionWorkspace",
+                "New Question", size: model.phase == .reviewing ? CGSize(width: 820, height: 500) : CGSize(width: 680, height: 410),
+                autosave: "CapComposer",
                 minimum: CGSize(width: 560, height: 345),
                 content: WorkspaceView(model: model, showModels: { [weak self] in self?.showSettings(at: .ai) },
                                        reselectCapture: { [weak self] in
@@ -135,10 +99,23 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
             let toolbar = NSToolbar(identifier: "Cap.Workspace")
             toolbar.delegate = self
             toolbar.displayMode = .iconOnly
+            toolbar.allowsUserCustomization = true
+            toolbar.autosavesConfiguration = true
             workspace?.toolbar = toolbar
-            workspace?.toolbarStyle = .unified
+            workspace?.toolbarStyle = .unifiedCompact
+            updateWorkspaceChrome()
         }
         show(workspace)
+    }
+
+    private func updateWorkspaceChrome() {
+        withObservationTracking {
+            let phase = model.phase
+            workspace?.title = phase.windowTitle
+            workspace?.toolbar?.validateVisibleItems()
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.updateWorkspaceChrome() }
+        }
     }
 
     func showQuestion() {
@@ -146,8 +123,6 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
         showWorkspace()
     }
 
-    private static let settingsToolbar = NSToolbar.Identifier("Cap.Preferences")
-    private static let searchItem = NSToolbarItem.Identifier("Cap.SearchSettings")
     private static let answerToolbar = NSToolbar.Identifier("Cap.Answer")
     private static let copyItem = NSToolbarItem.Identifier("Cap.CopyAnswer")
     private static let selectAreaItem = NSToolbarItem.Identifier("Cap.SelectArea")
@@ -155,58 +130,30 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
     private static let historyItem = NSToolbarItem.Identifier("Cap.History")
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
+        toolbarDefaultItemIdentifiers(toolbar) + [.space]
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         switch toolbar.identifier {
-        case Self.settingsToolbar:
-            [SettingsPage.general, .answers, .capture, .ai, .history, .guide, .about].map(\.toolbarID)
-                + [.flexibleSpace, Self.searchItem]
         case Self.answerToolbar: [.flexibleSpace, Self.copyItem]
-        default: [Self.selectAreaItem, Self.imageItem, .flexibleSpace, Self.historyItem]
+        default: [.flexibleSpace, Self.selectAreaItem, Self.imageItem, Self.historyItem]
         }
-    }
-
-    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbar.identifier == Self.settingsToolbar ? SettingsPage.allCases.map(\.toolbarID) : []
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        if identifier == Self.searchItem {
-            let item = NSSearchToolbarItem(itemIdentifier: identifier)
-            item.label = "Search"
-            item.preferredWidthForSearchField = 180
-            item.searchField.placeholderString = "Search Settings"
-            item.searchField.sendsWholeSearchString = true
-            item.searchField.delegate = self
-            item.searchField.target = self
-            item.searchField.action = #selector(submitSettingsSearch(_:))
-            settingsSearch = item
-            return item
-        }
-        if let page = SettingsPage.allCases.first(where: { $0.toolbarID == identifier }) {
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = page.toolbarTitle
-            item.toolTip = page.rawValue
-            item.image = NSImage(systemSymbolName: page.symbol, accessibilityDescription: page.rawValue)
-            item.target = self
-            item.action = #selector(switchSettingsPane(_:))
-            return item
-        }
         let label: String
         let symbol: String
         let action: Selector
         switch identifier {
         case Self.copyItem:
-            (label, symbol, action) = ("Copy Answer", "document.on.document", #selector(copyDisplayedAnswer))
+            (label, symbol, action) = ("Copy Answer", "doc.on.doc", #selector(copyDisplayedAnswer))
         case Self.selectAreaItem:
             (label, symbol, action) = ("Select an Area", "viewfinder", #selector(selectArea))
         case Self.imageItem:
             (label, symbol, action) = ("Open Image…", "photo", #selector(openImage))
         case Self.historyItem:
-            (label, symbol, action) = ("History", "clock", #selector(openHistory))
+            (label, symbol, action) = ("Answer History", "clock", #selector(openHistory))
         default: return nil
         }
         let item = NSToolbarItem(itemIdentifier: identifier)
@@ -299,5 +246,27 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
         guard let window else { return }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+}
+
+extension CapWindows: NSToolbarItemValidation {
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        switch item.itemIdentifier {
+        case Self.selectAreaItem, Self.imageItem: !model.phase.busy && model.phase != .reviewing
+        case Self.copyItem: displayedAnswer?.clipboardText.isEmpty == false
+        default: true
+        }
+    }
+}
+
+extension WorkspaceModel.Phase {
+    var windowTitle: String {
+        switch self {
+        case .idle: "New Question"
+        case .reviewing: "Review Capture"
+        case .done: "Answer"
+        case .failed: "Question"
+        case .selecting, .capturing, .reading, .analyzing: "Working"
+        }
     }
 }

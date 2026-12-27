@@ -84,11 +84,9 @@ final class CapStatusMenu: NSObject, NSMenuDelegate {
             let title = model.isSampleAnswer ? "Sample Answer" : "Current Answer"
             heading(model.answerPreview(limit: 48).map { title + "  " + $0 } ?? title)
             let read = action("Read Full Answer", icon: "text.bubble") { [weak self] in self?.windows.showAnswer(answer) }
-            if answer != model.lastAnswer {
-                action("Copy Answer", enabled: !answer.clipboardText.isEmpty, handler: model.copyAnswer)
-            } else {
-                assignRecallShortcut(to: read)
-            }
+            if answer == model.lastAnswer { assignRecallShortcut(to: read) }
+            action(model.didCopy(answer) ? "Copy Answer Again" : "Copy Answer", icon: "doc.on.doc",
+                   enabled: !answer.clipboardText.isEmpty, handler: model.copyAnswer)
             if answer.requiresReview { heading("Review needed") }
             if let status = model.pulseStatus { heading(status) }
             if model.canRetrySignal && model.preferences.pulses {
@@ -98,13 +96,10 @@ final class CapStatusMenu: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        if let last = model.lastAnswer {
-            if model.phase != .done || model.answer != last {
-                assignRecallShortcut(to: action("Show Last Answer", icon: "text.bubble", handler: model.showLastAnswer))
-            }
+        if let last = model.lastAnswer, model.phase != .done || model.answer != last {
+            assignRecallShortcut(to: action("Show Last Answer", icon: "text.bubble", handler: model.showLastAnswer))
             action(model.didCopy(last) ? "Copy Last Answer Again" : "Copy Last Answer",
                    enabled: !last.clipboardText.isEmpty, handler: model.copyLastAnswer)
-            if model.didCopy(last) { heading("Copied") }
             if !model.canRestoreClipboard { menu.addItem(.separator()) }
         }
         if model.canRestoreClipboard {
@@ -134,14 +129,14 @@ final class CapStatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         let canStart = !model.phase.busy && model.phase != .reviewing
-        action("Ask a Question…", key: "n", icon: "square.and.pencil", enabled: canStart) { [weak self] in
+        action("New Question", key: "n", icon: "square.and.pencil", enabled: canStart) { [weak self] in
             self?.windows.showQuestion()
         }
-        action("Open Question Image…", key: "o", icon: "photo", enabled: canStart) { [weak self] in
+        action("Open Image…", key: "o", icon: "photo", enabled: canStart) { [weak self] in
             self?.windows.openImage()
         }
         if model.preferences.history || !model.history.isEmpty {
-            action("Answer History…", icon: "clock") { [weak self] in self?.windows.showSettings(at: .history) }
+            action("Answer History", key: "y", icon: "clock") { [weak self] in self?.windows.showSettings(at: .history) }
         }
         menu.addItem(.separator())
 

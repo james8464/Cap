@@ -36,15 +36,21 @@ Cap needs macOS 14 or later. Move the app to Applications before granting permis
 | Analyze Full Screen | Control–Option–A |
 | Show Last Answer | Control–Option–R |
 
+## Working in Cap
+
+Choose **New Question** (⌘N) or **Open Image…** (⌘O) from the Cap menu. For a typed question, choose a model above the editor and add optional instructions. Press ⌘Return to ask. Open **Answer History** with ⌘Y when Cap is active. Control-click the question window toolbar to customize it.
+
+In **Review Capture**, drag the divider to compare the image with the recognized text. Use the crop and zoom controls below the image. You can edit the text, exclude the image, or expand the app details and dropdown choices to see what will be included. Check the destination above the text before choosing **Send & Answer** for a remote model.
+
 ## Captures and answers
 
 To capture a specific Safari window even when another app has focus, use **More Capture Options → Choose a Window** in the menu bar or **Capture → Choose a Window** in Cap. Select a window by title and review its preview before answering. This action always opens review, even for local models.
 
-The pointer shortcut takes up to 960 × 640 points around the pointer. For an area capture, hold Shift while dragging for a square or hold Space to move your selection. Press Escape or right-click to cancel. The live size shows pixels. Cap uses the display’s scale up to 5,120 pixels on the long side and about 14.7 megapixels total. If the question looks cut off, use **Select a Larger Area**. In the review window you can crop the image, correct the recognized text, or send the text alone. Cap asks before sending every capture to a remote endpoint. To review local captures too, turn on **Review local captures before answering** in **Settings → Capture & Privacy**.
+The pointer shortcut takes up to 960 × 640 points around the pointer. For an area capture, hold Shift while dragging for a square or hold Space to move your selection. Press Escape or right-click to cancel. The live size shows pixels. Cap uses the display’s scale up to 5,120 pixels on the long side and about 14.7 megapixels total. If the question looks cut off, use **Select Again…**. In the review window you can crop the image, correct the recognized text, or send the text alone. Cap asks before sending every capture to a remote endpoint. To review local captures too, turn on **Review local captures before answering** in **Settings → Capture**.
 
 ### Read app details
 
-For questions about an interface, turn on **Settings → Capture & Privacy → Read app details** and allow Accessibility. Cap can then read labels, buttons, checkboxes, and selection states alongside the screenshot and Apple Vision text. Point at the window you want, or center the selected area on it. This also works for a window or display capture when Cap can verify the window under the center. App support varies. If Cap can’t verify the window, it continues with your other enabled sources.
+For questions about an interface, turn on **Settings → Capture → Read app details** and allow Accessibility. Cap can then read labels, buttons, checkboxes, and selection states alongside the screenshot and Apple Vision text. Point at the window you want, or center the selected area on it. This also works for a window or display capture when Cap can verify the window under the center. App support varies. If Cap can’t verify the window, it continues with your other enabled sources.
 
 Turn on **Review local captures before answering** to see these details before local analysis. Use the review controls to exclude app details, dropdown choices, or the image, and edit the text or instructions. Crop removes both app details and choices and reads the new image. Zoom lets you check small text at actual size. Press Command–Return to submit.
 
@@ -92,6 +98,8 @@ CAP_LIVE_TEST=1 swift test
 The first command runs the local test suite. The second also tries both Ollama APIs on this Mac. Set `CAP_LIVE_VISION_MODEL` to an installed vision model to try the generated image probe. The OpenCode test uses synthetic questions and runs when `CAP_OPENCODE_API_KEY` is supplied to the test process.
 
 Run `CAP_LIVE_SCREEN_TEST=1 swift test --filter ScreenContextTests` from a Mac with Screen Recording and Accessibility permissions for the test runner. This opens a short-lived test window and checks window capture, text, a selected checkbox, and exclusion of editable fields. It makes no model requests.
+
+To inspect the window layouts without launching Cap, run `CAP_UI_PREVIEWS="$PWD/evidence/hig" swift test --filter WorkspaceLayoutTests`. The tests use a bundled image and temporary preferences. The offscreen previews omit the system window controls and may omit translucent sidebar content.
 
 The included screenshot benchmark asks a counting question with an independently checked answer of **1,103,735**. The calculator tests also compare smaller cases against exhaustive enumeration. Run `swift test --filter CountingPracticeTests` for the [Guide examples, unsupported questions and number comparisons](Tests/CapCoreTests/CountingPracticeTests.swift).
 

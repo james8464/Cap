@@ -6,146 +6,132 @@ struct CaptureReviewView: View {
     let reselectCapture: () -> Void
 
     @State private var cropping = false
-    @State private var choicesExpanded = true
-    @State private var contextExpanded = true
-    @FocusState private var editingText: Bool
+    @State private var choicesExpanded = false
+    @State private var contextExpanded = false
 
     var body: some View {
         VStack(spacing: 0) {
-            GeometryReader { proxy in
-                ScrollView {
-                    captureContent(width: max(40, min(920, proxy.size.width - 56)))
-                        .workArea(maxWidth: 920)
+            if cropping, let image = model.currentImage {
+                preview(image)
+            } else {
+                HSplitView {
+                    VStack(spacing: 0) {
+                        if let image = model.currentImage {
+                            preview(image)
+                        } else {
+                            sourceOptions
+                            Spacer()
+                        }
+                    }
+                    .frame(minWidth: 226, idealWidth: 365)
+                    editor.frame(minWidth: 270)
+                }
+                WindowActionBar {
+                    if draft.source == .screen {
+                        Button("Select Again…", action: reselectCapture)
+                    }
+                    Spacer()
+                    Button("Cancel", role: .cancel, action: model.cancel)
+                        .keyboardShortcut(.cancelAction)
+                    Button(draft.requiresRemoteApproval ? "Send & Answer" : "Answer", action: model.answerReviewedCapture)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .help("Answer this capture (⌘Return)")
+                        .disabled(!model.reviewHasQuestion)
+                        .accessibilityIdentifier("capture.review.submit")
                 }
             }
-            WindowActionBar {
-                if draft.source == .screen {
-                    Button(draft.mayBeClipped ? "Select a Larger Area…" : "Select Another Area…", action: reselectCapture)
-                        .disabled(cropping)
-                }
-                Spacer()
-                Button("Cancel", role: .cancel, action: model.cancel)
-                    .disabled(cropping)
-                    .keyboardShortcut(.cancelAction)
-                Button(draft.requiresRemoteApproval ? "Send & Answer" : "Answer Capture", action: model.answerReviewedCapture)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .help("Answer this capture (⌘Return)")
-                    .disabled(cropping || !model.reviewHasQuestion)
-                    .accessibilityIdentifier("capture.review.submit")
-            }
-        }
-        .onExitCommand {
-            if cropping { cropping = false }
-            else { model.cancel() }
         }
     }
 
-    private func captureContent(width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Review Capture")
-                    .font(.largeTitle.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                destination
-            }
-            if draft.mayBeClipped {
-                Label("Part of the question may be outside the capture.", systemImage: "viewfinder")
+    private func preview(_ image: CGImage) -> some View {
+        VStack(spacing: 0) {
+            if cropping && (!draft.input.screenContext.isEmpty || !draft.input.choices.isEmpty) {
+                Text("Cropping removes app details and dropdown choices.")
                     .foregroundStyle(.secondary)
+                    .padding(.top, 10)
             }
-            if let notice = model.feedbackNotice {
-                Label(notice, systemImage: "exclamationmark.triangle")
-                    .font(.callout).foregroundStyle(.secondary)
+            CropPreview(image: image, cropping: $cropping, crop: model.cropCapture)
+                .id(ObjectIdentifier(image))
+            if !cropping {
+                Divider()
+                sourceOptions.background(.bar)
             }
-            if let image = model.currentImage, width >= 570, !cropping {
-                HStack(alignment: .top, spacing: 22) {
-                    preview(image, width: floor(width * 0.43))
-                    recognizedText
-                }
-            } else {
-                if let image = model.currentImage { preview(image, width: width) }
-                if !cropping { recognizedText }
-            }
-            if !cropping { appContent }
         }
+        .background(Color(nsColor: .underPageBackgroundColor))
+    }
+
+    private var sourceOptions: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 7) {
+                if draft.mayBeClipped {
+                    Text("Part of the question may be outside the capture.")
+                }
+                if let notice = model.feedbackNotice {
+                    Text(notice).foregroundStyle(.secondary)
+                }
+                if draft.sendsImage {
+                    Toggle("Include image", isOn: $model.reviewIncludesImage)
+                        .accessibilityIdentifier("capture.review.image")
+                } else {
+                    Text("Image excluded").foregroundStyle(.secondary)
+                }
+                appContent
+            }
+            .toggleStyle(.checkbox)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: 164)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var editor: some View {
+        VStack(spacing: 0) {
+            destination
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            Divider()
+            HStack {
+                Text("Recognized Text").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if model.reviewText != draft.input.text {
+                    Button("Revert") { model.reviewText = draft.input.text }
+                        .buttonStyle(.link)
+                        .help("Restore original text")
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
+            QuestionEditor(text: $model.reviewText, placeholder: "Enter or correct the question")
+                .accessibilityLabel("Recognized Text")
+                .accessibilityIdentifier("capture.review.text")
+                .frame(minHeight: 74)
+            Divider()
+            InstructionsField(text: $model.reviewHint)
+                .accessibilityIdentifier("capture.review.instructions")
+                .padding(.horizontal, 18)
+        }
+        .background(Color(nsColor: .textBackgroundColor))
     }
 
     @ViewBuilder private var destination: some View {
         if draft.requiresRemoteApproval, let endpoint = draft.endpoint {
             let host = (try? endpoint.validatedURL().host) ?? endpoint.address
-            Label("Send to \(endpoint.name) · \(host)", systemImage: "network")
-                .foregroundStyle(.secondary)
+            Label("Send to \(host)", systemImage: "network")
+                .lineLimit(2)
+                .truncationMode(.middle)
                 .textSelection(.enabled)
+                .help(endpoint.name + " — " + host)
                 .accessibilityIdentifier("capture.review.destination")
         } else {
-            Label("On this Mac · " + (draft.endpoint?.name ?? model.selectedModel?.name ?? "Ollama"), systemImage: "desktopcomputer")
+            Text("On this Mac · " + (draft.endpoint?.name ?? model.selectedModel?.name ?? "Ollama"))
                 .foregroundStyle(.secondary)
-        }
-    }
-
-    private func preview(_ image: CGImage, width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(cropping ? "Crop Image" : "Image").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Text("\(image.width) × \(image.height) px").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            CropPreview(image: image, width: width, cropping: $cropping, crop: model.cropCapture)
-                .id(ObjectIdentifier(image))
-            if !cropping {
-                if draft.sendsImage {
-                    Toggle("Include image", isOn: $model.reviewIncludesImage)
-                        .accessibilityIdentifier("capture.review.image")
-                } else {
-                    Label("Image excluded", systemImage: "photo.badge.minus")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            } else if !draft.input.screenContext.isEmpty || !draft.input.choices.isEmpty {
-                Text("Cropping removes app details and dropdown choices.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
-        .frame(width: width, alignment: .leading)
-    }
-
-    private var recognizedText: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Recognized Text").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                if model.reviewText != draft.input.text {
-                    Button("Revert", systemImage: "arrow.uturn.backward") { model.reviewText = draft.input.text }
-                        .buttonStyle(.link)
-                        .help("Restore original text")
-                }
-            }
-            TextEditor(text: $model.reviewText)
-                .font(.body)
-                .frame(minHeight: 158, idealHeight: 180)
-                .padding(6)
-                .scrollContentBackground(.hidden)
-                .background(.background, in: RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(editingText ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.separator))
-                        .allowsHitTesting(false)
-                }
-                .overlay(alignment: .topLeading) {
-                    if model.reviewText.isEmpty {
-                        Text("Enter or correct the question")
-                            .foregroundStyle(.secondary)
-                            .padding(12)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .accessibilityLabel("Recognized Text")
-                .accessibilityIdentifier("capture.review.text")
-                .focused($editingText)
-            TextField("Additional instructions (optional)", text: $model.reviewHint, axis: .vertical)
-                .lineLimit(1...4)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier("capture.review.instructions")
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 
@@ -189,7 +175,6 @@ struct CaptureReviewView: View {
 
 private struct CropPreview: View {
     let image: CGImage
-    let width: CGFloat
     @Binding var cropping: Bool
     let crop: (CGRect) -> Void
     @State private var selection: CGRect = .zero
@@ -198,9 +183,7 @@ private struct CropPreview: View {
         Image(image, scale: 1, label: Text("Captured question"))
             .resizable()
             .scaledToFit()
-            .frame(width: min(width - 20, (cropping ? 410 : 190) * CGFloat(image.width) / CGFloat(image.height)))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.separator).allowsHitTesting(false) }
+            .shadow(color: .black.opacity(0.14), radius: 3, y: 1)
             .overlay {
                 if cropping {
                     GeometryReader { proxy in
@@ -230,34 +213,40 @@ private struct CropPreview: View {
                     }
                 }
             }
-            .padding(10)
-            .frame(width: width)
-            .frame(minHeight: 178)
-            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         if cropping {
-            HStack {
+            WindowActionBar {
+                let width = Int(selection.width * CGFloat(image.width))
+                let height = Int(selection.height * CGFloat(image.height))
+                Text(selection.isEmpty ? "Drag over the part you want to keep." : "\(width) × \(height) px")
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel Crop") { cropping = false }
+                    .keyboardShortcut(.cancelAction)
                 Button("Apply Crop") {
                     let rect = selection
                     cropping = false
                     crop(rect)
                 }
-                    .disabled(selection.width * CGFloat(image.width) < 12 || selection.height * CGFloat(image.height) < 12)
-                Button("Cancel Crop") { cropping = false }
-                    .keyboardShortcut(.cancelAction)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(width < 12 || height < 12)
             }
-            let width = Int(selection.width * CGFloat(image.width))
-            let height = Int(selection.height * CGFloat(image.height))
-            Text(selection.isEmpty ? "Drag over the part you want to keep." : "\(width) × \(height) px")
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(.secondary)
         } else {
-            HStack {
-                Button("Crop Image…", systemImage: "crop") {
-                    selection = .zero
-                    cropping = true
-                }
+            HStack(spacing: 12) {
+                Text("\(image.width) × \(image.height) px")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Crop…", systemImage: "crop") { cropping = true }
+                    .help("Crop Image")
                 ImageInspectionButton(image: image)
             }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .padding(12)
         }
     }
 

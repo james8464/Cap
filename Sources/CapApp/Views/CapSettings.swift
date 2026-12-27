@@ -14,8 +14,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case about = "About"
 
     var id: Self { self }
-    var toolbarID: NSToolbarItem.Identifier { .init("Cap.Settings." + String(describing: self)) }
-    var toolbarTitle: String {
+    var sidebarTitle: String {
         switch self {
         case .guide: "Guide"
         case .capture: "Capture"
@@ -27,7 +26,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         guard !query.isEmpty else { return true }
         let terms: String
         switch self {
-        case .general: terms = "startup login shortcut keyboard setup permission sample"
+        case .general: terms = "startup login shortcut keyboard setup sample"
         case .guide: terms = "help example practice question calculator compare count"
         case .answers: terms = "clipboard copy paste notification sound caps lock blink light floating panel"
         case .capture: terms = "permission screen recording accessibility image quality screenshot OCR dropdown text app details context controls review"
@@ -59,6 +58,11 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 final class SettingsNavigation {
     var page: SettingsPage = .general
     var search = ""
+
+    func select(_ newPage: SettingsPage) {
+        search = ""
+        page = newPage
+    }
 }
 
 struct CapSettings: View {
@@ -66,7 +70,6 @@ struct CapSettings: View {
     @Bindable var navigation: SettingsNavigation
     var showSetup: (SetupStep) -> Void
     var showAnswer: (Answer) -> Void
-    var showPage: (SettingsPage) -> Void
     @State private var clearHistory = false
     @State private var historyQuery = ""
     @State private var startup = Self.loginItemRequested
@@ -90,15 +93,33 @@ struct CapSettings: View {
     }
 
     var body: some View {
-        Group {
-            if navigation.search.isEmpty {
-                content(navigation.page)
-                    .id(navigation.page)
-            } else {
-                searchResults
+        NavigationSplitView {
+            List(selection: $navigation.page) {
+                pageLinks([.general, .capture, .answers, .ai, .history])
+                Section {
+                    pageLinks([.guide, .about])
+                }
             }
+            .listStyle(.sidebar)
+            .overlay {
+                if !SettingsPage.allCases.contains(where: { $0.matches(navigation.search) }) {
+                    Text("No Settings Found").foregroundStyle(.secondary)
+                }
+            }
+            .searchable(text: $navigation.search, placement: .sidebar, prompt: "Search Settings")
+            .onSubmit(of: .search) {
+                if let page = SettingsPage.allCases.first(where: { $0.matches(navigation.search) }) {
+                    navigation.select(page)
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 164, ideal: 184, max: 230)
+        } detail: {
+            content(navigation.page)
+                .id(navigation.page)
+                .frame(minWidth: 550)
+                .navigationTitle(navigation.page.rawValue)
         }
-        .frame(minWidth: 620, minHeight: 420)
+        .frame(minWidth: 752, minHeight: 430)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             startup = Self.loginItemRequested
             if SMAppService.mainApp.status == .enabled { settingsError = nil }
@@ -120,26 +141,11 @@ struct CapSettings: View {
         }
     }
 
-    private var searchResults: some View {
-        let pages = SettingsPage.allCases.filter { $0.matches(navigation.search) }
-        return Group {
-            if pages.isEmpty {
-                ContentUnavailableView.search(text: navigation.search)
-            } else {
-                List(pages) { page in
-                    Button { showPage(page) } label: {
-                        HStack {
-                            Label(page.rawValue, systemImage: page.symbol)
-                            Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                        }
-                        .contentShape(Rectangle())
-                        .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .listStyle(.inset)
-            }
+    private func pageLinks(_ pages: [SettingsPage]) -> some View {
+        ForEach(pages.filter { $0.matches(navigation.search) }) { page in
+            Label(page.sidebarTitle, systemImage: page.symbol)
+                .tag(page)
+                .help(page.rawValue)
         }
     }
 
@@ -157,30 +163,9 @@ struct CapSettings: View {
 
     private var general: some View {
         Form {
-            Section("Setup") {
-                SettingRow("Answer service", detail: model.providerLabel) {
-                    Button("Models…") { showPage(.ai) }
-                }
-                SettingRow("Permissions", detail: model.screenAuthorized
-                           ? "Screen & System Audio Recording is on."
-                           : "Screen & System Audio Recording is off.") {
-                    Button("Review") { showSetup(.permissions) }
-                }
-            }
-            Section("Startup") {
+            Section {
                 Toggle("Open Cap at login", isOn: Binding(get: { startup }, set: updateStartup))
                 if let settingsError { SettingsDetail(settingsError) }
-            }
-            Section("Practice") {
-                SettingRow("Setup assistant") {
-                    Button("Open Setup") { showSetup(.welcome) }
-                        .accessibilityLabel("Open Setup")
-                }
-                SettingRow("Sample answer", detail: "Try menu bar and Caps Lock feedback.") {
-                    Button("Show Answer") { model.showSampleAnswer(reveal: true) }
-                        .disabled(model.phase.busy || model.phase == .reviewing)
-                        .accessibilityLabel("Play Sample Answer")
-                }
             }
             Section {
                 shortcutRow(.pointer, title: "Answer question at pointer")
@@ -200,6 +185,13 @@ struct CapSettings: View {
                     }
                     SettingsDetail(model.shortcutStatus ?? "These shortcuts work in any app.")
                 }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
+                HStack {
+                    Button("Open Setup…") { showSetup(.welcome) }
+                    Button("Try a Sample Question…") { showSetup(.practice) }
+                        .disabled(model.phase.busy || model.phase == .reviewing)
+                }
             }
         }
         .formStyle(.grouped)
@@ -525,7 +517,7 @@ struct CapSettings: View {
             } footer: {
                 HStack(spacing: 16) {
                     Button("Privacy Policy") { sheet = .privacy }
-                    Button("Help") { showPage(.guide) }
+                    Button("Help") { navigation.select(.guide) }
                 }
                 .buttonStyle(.link)
             }

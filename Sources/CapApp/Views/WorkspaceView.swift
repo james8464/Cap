@@ -20,124 +20,125 @@ struct WorkspaceView: View {
 }
 
 private struct QuestionComposer: View {
-    private enum Field { case question, instructions }
-
     @Bindable var model: WorkspaceModel
     let showModels: () -> Void
-    @FocusState private var focus: Field?
+    @FocusState private var editingQuestion: Bool
 
     var body: some View {
         @Bindable var preferences = model.preferences
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text("Ask a Question")
-                        .font(.largeTitle.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    Toggle("Deep analysis", isOn: $preferences.deep)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .help("Allow more time for reasoning and use the built-in calculator for supported counting questions.")
-                }
-                editor
-            }
-            .workArea(maxWidth: 780)
-            WindowActionBar {
-                ModelDestination(model: model, showModels: showModels)
-                Spacer()
-                Text("⌘↩")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Button("Answer Question", action: model.ask)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.return, modifiers: [.command])
-                    .disabled(model.question.allSatisfy(\.isWhitespace))
-                    .fixedSize()
-            }
-        }
-        .defaultFocus($focus, .question)
-    }
-
-    private var editor: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            TextEditor(text: $model.question)
-                .font(.title3)
-                .scrollContentBackground(.hidden)
-                .focused($focus, equals: .question)
-                .overlay(alignment: .topLeading) {
-                    if model.question.isEmpty {
-                        Text("Type or paste a question…")
-                            .font(.title3)
-                            .foregroundStyle(Color(nsColor: .placeholderTextColor))
-                            .padding(.horizontal, 5)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
+            modelRow.padding(.horizontal, 18)
+            Divider()
+            QuestionEditor(text: $model.question, placeholder: "Type or paste a question…")
+                .focused($editingQuestion)
                 .accessibilityLabel("Question")
                 .accessibilityIdentifier("question.text")
             Divider()
-            HStack(spacing: 8) {
-                Image(systemName: "text.alignleft").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField("Additional instructions (optional)", text: $model.hint, axis: .vertical)
-                    .lineLimit(1...4)
-                    .focused($focus, equals: .instructions)
-                    .accessibilityLabel("Additional instructions")
-                    .accessibilityIdentifier("question.instructions")
-                if !model.hint.isEmpty {
-                    Button("Clear Instructions", systemImage: "xmark.circle.fill") {
-                        model.hint = ""
-                        focus = .instructions
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .help("Clear Instructions")
-                }
+            InstructionsField(text: $model.hint)
+                .accessibilityIdentifier("question.instructions")
+                .padding(.horizontal, 18)
+            WindowActionBar {
+                Toggle("Deep analysis", isOn: $preferences.deep)
+                    .toggleStyle(.checkbox)
+                    .help("Allow more time for reasoning and use the built-in calculator for supported counting questions.")
+                Spacer()
+                Button("Ask", action: model.ask)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(model.question.allSatisfy(\.isWhitespace))
+                    .help("Ask (⌘Return)")
             }
         }
-        .textFieldStyle(.plain)
-        .padding(14)
-        .background(.background, in: RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(focus == nil ? AnyShapeStyle(.separator) : AnyShapeStyle(Color.accentColor),
-                              lineWidth: focus == nil ? 1 : 2)
-                .allowsHitTesting(false)
+        .background(Color(nsColor: .textBackgroundColor))
+        .defaultFocus($editingQuestion, true)
+    }
+
+    private var modelRow: some View {
+        @Bindable var preferences = model.preferences
+        let endpoint = model.selectedEndpoint
+        return HStack(spacing: 8) {
+            Text("Model").foregroundStyle(.secondary)
+            Menu {
+                Section("Ollama on This Mac") {
+                    Button { useLocal("") } label: {
+                        option("Automatic", selected: endpoint == nil && preferences.model.isEmpty)
+                    }
+                    ForEach(model.models) { local in
+                        Button { useLocal(local.name) } label: {
+                            option(local.name, selected: endpoint == nil && preferences.model == local.name)
+                        }
+                    }
+                }
+                ForEach(preferences.endpoints) { profile in
+                    Button { preferences.endpointID = profile.id.uuidString } label: {
+                        option(profile.name, selected: endpoint?.id == profile.id)
+                    }
+                }
+                Divider()
+                Button("Manage Models…", action: showModels)
+            } label: {
+                Text(model.providerLabel).lineLimit(1).truncationMode(.middle)
+            }
+            .menuStyle(.borderlessButton)
+            .frame(maxWidth: 280, alignment: .leading)
+            .accessibilityLabel("Model")
+            .accessibilityValue(model.providerLabel)
+            Spacer(minLength: 0)
+            Text(endpoint == nil ? "On this Mac" : (try? endpoint?.validatedURL().host) ?? "Check endpoint settings")
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(endpoint?.address ?? "Ollama on this Mac")
         }
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder private func option(_ name: String, selected: Bool) -> some View {
+        if selected { Label(name, systemImage: "checkmark") }
+        else { Text(name) }
+    }
+
+    private func useLocal(_ name: String) {
+        model.preferences.model = name
+        model.preferences.endpointID = ""
     }
 }
 
-private struct ModelDestination: View {
-    let model: WorkspaceModel
-    let showModels: () -> Void
+struct InstructionsField: View {
+    @Binding var text: String
 
     var body: some View {
-        let endpoint = model.selectedEndpoint
-        let host = try? endpoint?.validatedURL().host
-        let name = model.providerLabel
-        Button(action: showModels) {
-            HStack(spacing: 8) {
-                Image(systemName: endpoint == nil ? "desktopcomputer" : "network")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(name).font(.callout.weight(.medium))
-                    Text(endpoint == nil ? "On this Mac" : host ?? "Check endpoint settings")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .truncationMode(.middle)
-                }
-                .lineLimit(1)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-            }
-            .contentShape(Rectangle())
+        HStack(alignment: .firstTextBaseline) {
+            Text("Instructions").foregroundStyle(.secondary)
+            TextField("Additional instructions", text: $text,
+                      prompt: Text("Optional").foregroundColor(Color(nsColor: .placeholderTextColor)), axis: .vertical)
+                .lineLimit(1...3)
+                .textFieldStyle(.plain)
+                .accessibilityLabel("Additional instructions")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Models")
-        .accessibilityValue([name, host].compactMap { $0 }.joined(separator: ", "))
-        .help("Open Models settings")
+        .padding(.vertical, 10)
+    }
+}
+
+struct QuestionEditor: View {
+    @Binding var text: String
+    let placeholder: String
+
+    var body: some View {
+        TextEditor(text: $text)
+            .font(.body)
+            .scrollContentBackground(.hidden)
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text(placeholder)
+                        .foregroundStyle(Color(nsColor: .placeholderTextColor))
+                        .padding(.horizontal, 5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 14)
     }
 }
 
@@ -148,8 +149,8 @@ struct WindowActionBar<Content: View>: View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 10) { content }
-                .padding(.horizontal, 22)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
         }
         .background(.bar)
     }

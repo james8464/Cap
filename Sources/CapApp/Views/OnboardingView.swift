@@ -1,14 +1,30 @@
 import Observation
 import SwiftUI
 
-enum SetupStep: Int, CaseIterable {
+enum SetupStep {
     case welcome, localAI, permissions, practice
 }
 
 @MainActor
 @Observable
 final class SetupNavigation {
-    var step: SetupStep = .welcome
+    private var path: [SetupStep] = [.welcome]
+    var step: SetupStep { path.last ?? .welcome }
+    var canGoBack: Bool { path.count > 1 }
+
+    func start(at step: SetupStep) {
+        path = [step]
+        hasPracticed = false
+    }
+
+    func back() {
+        if canGoBack { path.removeLast() }
+    }
+
+    func advance(to step: SetupStep) {
+        path.append(step)
+    }
+
     var hasPracticed = false
 }
 
@@ -37,13 +53,12 @@ struct OnboardingView: View {
             }
 
             WindowActionBar {
-                if navigation.step != .welcome {
-                    Button("Back", action: previousStep)
+                if navigation.canGoBack {
+                    Button("Back", action: navigation.back)
                 }
-                Text("\(navigation.step.rawValue + 1) of \(SetupStep.allCases.count)")
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Step \(navigation.step.rawValue + 1) of \(SetupStep.allCases.count)")
+                if navigation.step == .welcome {
+                    Button("Set Up…") { move(.localAI) }
+                }
                 Spacer()
                 controls
             }
@@ -63,30 +78,28 @@ struct OnboardingView: View {
                 Text("Ask about what’s on your screen.")
                     .foregroundStyle(.secondary)
             }
-            VStack(alignment: .leading, spacing: 12) {
-                setupFeature("Capture a question", detail: "Point at it and press \(model.shortcut(for: .pointer).description).",
-                             symbol: "viewfinder")
-                setupFeature("Get the answer", detail: "Check the menu bar, paste a written answer, or watch Caps Lock.",
-                             symbol: "text.bubble")
+            VStack(spacing: 10) {
+                shortcut("Question at pointer", mode: .pointer)
+                Divider()
+                shortcut("Select an area", mode: .region)
             }
-            .frame(maxWidth: 322)
+            .frame(maxWidth: 290)
+            Text("Open Cap in the menu bar to type a question, choose an image, or read your last answer.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 310)
         }
         .frame(maxWidth: .infinity)
     }
 
-    private func setupFeature(_ title: String, detail: String, symbol: String) -> some View {
-        Label {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.headline)
-                Text(detail).foregroundStyle(.secondary)
-            }
-        } icon: {
-            Image(systemName: symbol)
-                .font(.title2)
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 30)
+    private func shortcut(_ title: String, mode: CaptureMode) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(model.shortcut(for: mode).description)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var localContent: some View {
@@ -138,10 +151,7 @@ struct OnboardingView: View {
                 sampleChoice("C", "Indian Ocean")
                 sampleChoice("D", "Arctic Ocean")
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.background, in: RoundedRectangle(cornerRadius: 9))
-            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.separator).allowsHitTesting(false) }
+            .padding(.vertical, 8)
             if navigation.hasPracticed {
                 HStack {
                     Label("B · Pacific Ocean", systemImage: "checkmark.circle")
@@ -169,7 +179,7 @@ struct OnboardingView: View {
 
     private func heading(_ title: String, _ message: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Text(message).foregroundStyle(.secondary)
         }
     }
@@ -177,8 +187,8 @@ struct OnboardingView: View {
     @ViewBuilder private var controls: some View {
         switch navigation.step {
         case .welcome:
-            Button("Set Up Later") { onFinish(false) }
-            next("Get Started") { move(.localAI) }
+            Button("Try a Sample") { move(.practice) }
+            next("New Question") { onFinish(true) }
         case .localAI:
             next("Continue") { move(.permissions) }
         case .permissions:
@@ -190,9 +200,9 @@ struct OnboardingView: View {
             }
         case .practice:
             if navigation.hasPracticed {
-                next("Done") { onFinish(true) }
+                next("Done") { onFinish(false) }
             } else {
-                Button("Skip") { onFinish(true) }
+                Button("Skip") { onFinish(false) }
                 next("Show Sample Answer", action: onPractice)
             }
         }
@@ -204,12 +214,8 @@ struct OnboardingView: View {
             .keyboardShortcut(.defaultAction)
     }
 
-    private func previousStep() {
-        if let step = SetupStep(rawValue: navigation.step.rawValue - 1) { move(step) }
-    }
-
     private func move(_ step: SetupStep) {
         model.refreshPermission()
-        navigation.step = step
+        navigation.advance(to: step)
     }
 }
