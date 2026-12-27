@@ -24,6 +24,32 @@ final class ImageReaderTests: XCTestCase {
         XCTAssertTrue(result.text.contains("divisible by 7"), result.text)
     }
 
+    func testDelayedAccurateResultSurvivesAnEmptyOrFailedQuickPass() async throws {
+        let item = ScreenLine(text: "Grid", frame: CGRect(x: 0, y: 0, width: 0.4, height: 0.2))
+        let expected = ImageReader.Recognition(lines: [item], nearEdge: false, uncertainRows: false, usedFastRecognition: false)
+        for fail in [false, true] {
+            let reading = try await ImageReader.firstReading(delay: .zero) {
+                try await Task.sleep(for: .milliseconds(20))
+                return expected
+            } quick: {
+                if fail { throw CaptureError.invalidImage }
+                return ImageReader.Recognition(lines: [], nearEdge: false, uncertainRows: false, usedFastRecognition: true)
+            }
+            XCTAssertEqual(reading.lines, [item])
+            XCTAssertFalse(reading.usedFastRecognition)
+        }
+    }
+
+    func testWarmReadingNeverStartsFallback() async throws {
+        let reading = try await ImageReader.firstReading(delay: .seconds(30)) {
+            ImageReader.Recognition(lines: [], nearEdge: false, uncertainRows: false, usedFastRecognition: false)
+        } quick: {
+            XCTFail("A quick pass should not run once accurate OCR finishes")
+            throw CaptureError.invalidImage
+        }
+        XCTAssertFalse(reading.usedFastRecognition)
+    }
+
     func testSmallTextOnLargeDisplay() async throws {
         let context = try XCTUnwrap(CGContext(
             data: nil, width: 3200, height: 2000, bitsPerComponent: 8, bytesPerRow: 0,

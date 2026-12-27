@@ -69,13 +69,41 @@ struct ImageReader {
         try await recognizeLayout(image).text
     }
 
-    nonisolated static func recognizeLayout(_ image: CGImage, accurateTimeout: TimeInterval = 6) async throws -> Recognition {
-        do {
-            return try await recognize(image, level: .accurate, timeout: accurateTimeout)
-        } catch RecognitionError.timeout {
-            // First use can block in model initialization, even with CPU compute selected.
-            // Give the lighter recognizer a separate serial queue so it can still make progress.
-            return try await recognize(image, level: .fast, timeout: 6)
+    nonisolated static func recognizeLayout(_ image: CGImage, accurateTimeout: TimeInterval = 45) async throws -> Recognition {
+        try await firstReading(delay: .seconds(min(5, max(0, accurateTimeout)))) {
+            try await recognize(image, level: .accurate, timeout: accurateTimeout)
+        } quick: {
+            try await recognize(image, level: .fast, timeout: 40)
+        }
+    }
+
+    // Vision may hold a shared initialization lock on the first image. Don't discard the
+    // accurate read while the lighter one starts. Warm reads never run the second request.
+    static func firstReading(delay: Duration,
+                             accurate: @escaping @Sendable () async throws -> Recognition,
+                             quick: @escaping @Sendable () async throws -> Recognition) async throws -> Recognition {
+        try Task.checkCancellation()
+        return try await withThrowingTaskGroup(of: Recognition.self) { group in
+            group.addTask { try await accurate() }
+            group.addTask {
+                try await Task.sleep(for: delay)
+                return try await quick()
+            }
+            defer { group.cancelAll() }
+            var empty: Recognition?
+            var failure: Error = RecognitionError.timeout
+            while let result = await group.nextResult() {
+                try Task.checkCancellation()
+                switch result {
+                case .success(let reading):
+                    if !reading.usedFastRecognition || !reading.lines.isEmpty { return reading }
+                    empty = reading
+                case .failure(let error):
+                    failure = error
+                }
+            }
+            if let empty { return empty }
+            throw failure
         }
     }
 
