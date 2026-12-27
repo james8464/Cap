@@ -32,7 +32,7 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             }
         }
         model.onReview = { [weak self] in self?.windows.showWorkspace() }
-        model.onShowLastAnswer = { [weak self] answer in self?.windows.showAnswer(answer) }
+        model.onShowAnswer = { [weak self] answer in self?.windows.showAnswer(answer) }
         model.onPracticeShortcut = { [weak self] in self?.windows.runSetupPractice() ?? false }
         Task { await model.start() }
         if !model.preferences.completedSetup { windows.showSetup(at: .welcome) }
@@ -81,7 +81,7 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             let shortcut = model.shortcut(for: mode)
             item.keyEquivalent = shortcut.key
             item.keyEquivalentModifierMask = shortcut.menuModifiers
-            item.isEnabled = !model.phase.busy
+            item.isEnabled = !model.phase.busy && model.phase != .reviewing
         }
     }
 
@@ -122,6 +122,7 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             let item = capture.addItem(withTitle: mode.title, action: #selector(self.capture(_:)), keyEquivalent: "")
             item.representedObject = mode.rawValue
             item.target = self
+            if mode == .window { capture.addItem(status.windowPicker()) }
         }
         capture.addItem(.separator())
         let last = capture.addItem(withTitle: "Show Last Answer", action: #selector(showLastAnswer),

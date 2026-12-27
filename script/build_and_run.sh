@@ -12,8 +12,13 @@ case "$mode" in
 esac
 
 cd "$root"
-swift build --product Cap
-built="$(swift build --show-bin-path)/Cap"
+configuration="${CAP_CONFIGURATION:-debug}"
+case "$configuration" in
+  debug|release) ;;
+  *) printf 'CAP_CONFIGURATION must be debug or release.\n' >&2; exit 2 ;;
+esac
+swift build --configuration "$configuration" --product Cap
+built="$(swift build --configuration "$configuration" --show-bin-path)/Cap"
 
 while read -r pid; do
   if [[ "$(ps -p "$pid" -o comm=)" == "$binary" ]]; then
@@ -45,7 +50,9 @@ case "$mode" in
     case "$mode" in
       --verify)
         for _ in {1..30}; do
-          if pgrep -x Cap >/dev/null; then exit 0; fi
+          while read -r pid; do
+            if [[ "$(ps -p "$pid" -o comm=)" == "$binary" ]]; then exit 0; fi
+          done < <(pgrep -x Cap || true)
           sleep 0.1
         done
         exit 1

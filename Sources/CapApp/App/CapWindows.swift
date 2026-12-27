@@ -97,7 +97,7 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
 
     @discardableResult
     func runSetupPractice() -> Bool {
-        guard welcome?.isKeyWindow == true, setup.step == .practice, !model.phase.busy else { return false }
+        guard welcome?.isKeyWindow == true, setup.step == .practice, !model.phase.busy, model.phase != .reviewing else { return false }
         setup.hasPracticed = true
         model.showSampleAnswer()
         return true
@@ -124,7 +124,7 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
     func showWorkspace() {
         if workspace == nil {
             workspace = makeWindow(
-                "Cap", size: CGSize(width: 655, height: 408), autosave: "CapQuestionWorkspace",
+                "Cap", size: CGSize(width: 740, height: 540), autosave: "CapQuestionWorkspace",
                 minimum: CGSize(width: 560, height: 345),
                 content: WorkspaceView(model: model, showModels: { [weak self] in self?.showSettings(at: .ai) },
                                        reselectCapture: { [weak self] in
@@ -235,6 +235,7 @@ final class CapWindows: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
     @objc func openImage() {
         guard !model.phase.busy else { return }
         showWorkspace()
+        guard model.phase != .reviewing else { return }
         guard let workspace, workspace.attachedSheet == nil else { return }
         let dialog = NSOpenPanel()
         dialog.allowedContentTypes = [.image]

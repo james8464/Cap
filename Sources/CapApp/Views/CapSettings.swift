@@ -30,8 +30,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: terms = "startup login shortcut keyboard setup permission sample"
         case .guide: terms = "help example practice question"
         case .answers: terms = "clipboard copy paste notification sound caps lock blink light floating panel"
-        case .capture: terms = "permission screen recording accessibility image quality screenshot OCR dropdown"
-        case .history: terms = "saved answers delete clear"
+        case .capture: terms = "permission screen recording accessibility image quality screenshot OCR dropdown text app details context controls review"
+        case .history: terms = "saved answers delete clear search"
         case .ai: terms = "AI service provider custom endpoint Ollama OpenAI Anthropic OpenCode Gemini API local"
         case .about: terms = "version diagnostic log"
         }
@@ -68,6 +68,7 @@ struct CapSettings: View {
     var showAnswer: (Answer) -> Void
     var showPage: (SettingsPage) -> Void
     @State private var clearHistory = false
+    @State private var historyQuery = ""
     @State private var startup = Self.loginItemRequested
     @State private var settingsError: String?
     @State private var notificationIssue: String?
@@ -176,9 +177,9 @@ struct CapSettings: View {
                         .accessibilityLabel("Open Setup")
                 }
                 SettingRow("Sample answer", detail: "Try menu bar and Caps Lock feedback.") {
-                    Button("Show Answer", action: model.showSampleAnswer)
+                    Button("Show Answer") { model.showSampleAnswer(reveal: true) }
+                        .disabled(model.phase.busy || model.phase == .reviewing)
                         .accessibilityLabel("Play Sample Answer")
-                        .disabled(model.phase.busy)
                 }
             }
             Section {
@@ -193,7 +194,12 @@ struct CapSettings: View {
             } header: {
                 Text("Shortcuts")
             } footer: {
-                SettingsDetail("These shortcuts work in any app.").frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading) {
+                    if !model.shortcutConflicts.isEmpty || !model.lastAnswerShortcutAvailable {
+                        Button("Retry Shortcut Registration") { model.registerShortcuts() }
+                    }
+                    SettingsDetail(model.shortcutStatus ?? "These shortcuts work in any app.")
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .formStyle(.grouped)
@@ -273,25 +279,40 @@ struct CapSettings: View {
                     if model.screenAuthorized { permissionOn }
                     else { Button("Allow Screen Recording…", action: CaptureService.requestAccess) }
                 }
-                SettingRow("Accessibility", detail: "Only needed for the dropdown reader.") {
+                SettingRow("Accessibility", detail: "Optional for app details and dropdown choices.") {
                     if model.accessibilityAuthorized { permissionOn }
                     else {
                         Button("Allow Accessibility…") { CaptureService.openSettings("Privacy_Accessibility") }
                     }
                 }
             }
-            Section("Dropdown Reader") {
+            Section {
+                SettingToggle("Read app details", detail: "Use visible text, control labels and selection states from the window under the pointer or center of your capture.",
+                              isOn: $preferences.screenContext)
+                    .accessibilityIdentifier("settings.screenContext")
+                if (preferences.screenContext || preferences.dropdowns) && !model.accessibilityAuthorized {
+                    Label("Allow Accessibility above to use these readers.", systemImage: "lock")
+                        .foregroundStyle(.secondary).font(.callout)
+                }
+
                 SettingToggle("Read open dropdown choices", detail: "Adds the available choices when you answer a question at the pointer.",
                               isOn: $preferences.dropdowns)
                 dropdownTestControls
+            } header: {
+                Text("App Content")
+            } footer: {
+                SettingsDetail("Cap reads app details only when you capture. If the app doesn’t expose them, Cap uses the image and any recognized text.")
             }
             Section("Captures") {
                 SettingToggle("Review local captures before answering",
                               detail: "Check or crop the image and edit recognized text.", isOn: $preferences.reviewCaptures)
+                SettingToggle("Recognize text on this Mac", detail: "Read text in screenshots and imported images with Apple Vision.",
+                              isOn: $preferences.ocr)
                 Toggle("Include screenshot", isOn: $preferences.imageContext)
+                if !preferences.imageContext && !preferences.ocr && !(preferences.screenContext && model.accessibilityAuthorized) {
+                    SettingsDetail("Enter the question during review when no text or image is included.")
+                }
                 DisclosureGroup("Image Options") {
-                    SettingToggle("Recognize text on this Mac", detail: "Reads small print before sending the question.",
-                                  isOn: $preferences.ocr)
                     Picker("Screenshot size", selection: $preferences.imageSize) {
                         Text("Compact (1,200 px)").tag(1200)
                         Text("Standard (1,600 px)").tag(1600)
@@ -301,6 +322,7 @@ struct CapSettings: View {
                         ForEach(ScreenshotQuality.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                 }
+                .disabled(!preferences.imageContext)
             }
             Section("Privacy") {
                 SettingsDetail(privacySummary)
@@ -315,15 +337,33 @@ struct CapSettings: View {
         .controlSize(.regular)
     }
 
+    private func dropdownTestButton(_ title: String) -> some View {
+        Menu {
+            Section("Test in") {
+                ForEach(NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular },
+                        id: \.processIdentifier) { app in
+                    if let name = app.localizedName {
+                        Button(name) { model.testDropdownReader(in: app) }
+                    }
+                }
+            }
+        } label: {
+            Text(title)
+        } primaryAction: {
+            model.testDropdownReader()
+        }
+        .fixedSize()
+        .disabled(!model.accessibilityAuthorized)
+    }
+
     @ViewBuilder private var dropdownTestControls: some View {
         switch model.dropdownTestState {
         case .idle:
             SettingRow("Test an open dropdown") {
-                Button("Test Dropdown Reader", action: model.testDropdownReader)
-                    .disabled(!model.accessibilityAuthorized)
+                dropdownTestButton("Test Dropdown Reader")
             }
-        case .waiting(let deadline):
-            SettingRow("Open a dropdown in another app", detail: "Leave it open until the countdown ends.") {
+        case .waiting(let deadline, let app):
+            SettingRow("Open a dropdown in \(app ?? "another app")", detail: "Leave it open until the countdown ends.") {
                 Button("Stop Test", action: model.stopDropdownTest)
             }
             ProgressView(timerInterval: deadline.addingTimeInterval(-8)...deadline, countsDown: true)
@@ -332,8 +372,8 @@ struct CapSettings: View {
         case .finished(let app, let options):
             let optionCount = options.count == 1 ? "1 option" : "\(options.count) options"
             SettingRow(options.isEmpty ? "No open dropdown found" : "\(optionCount) in \(app)",
-                       detail: options.isEmpty ? "Open a dropdown in \(app) before the countdown ends." : nil) {
-                Button("Test Again", action: model.testDropdownReader)
+                       detail: options.isEmpty ? "Checked \(app). Choose an app from the test menu and leave its dropdown open." : nil) {
+                dropdownTestButton("Test Again")
             }
             if !options.isEmpty {
                 DisclosureGroup("Available Choices") {
@@ -347,34 +387,73 @@ struct CapSettings: View {
             }
         case .failed(let reason):
             SettingRow("Couldn’t test the dropdown reader", detail: reason) {
-                Button("Test Again", action: model.testDropdownReader)
+                dropdownTestButton("Test Again")
             }
         }
     }
 
     private var history: some View {
         @Bindable var preferences = model.preferences
+        let matches = model.history.filter { $0.matches(historyQuery) }
         return Form {
             Section {
-                SettingToggle("Keep answer history", detail: "Only on this Mac.", isOn: $preferences.history)
+                SettingToggle("Keep answer history", detail: "Save up to 50 answers and question previews on this Mac.",
+                              isOn: $preferences.history)
             }
             Section("Saved Answers") {
                 if model.history.isEmpty {
-                    Text(preferences.history ? "No saved answers yet." : "Turn on history to keep answers here.")
-                        .foregroundStyle(.secondary)
+                    ContentUnavailableView("No Saved Answers", systemImage: "clock",
+                        description: Text(preferences.history ? "Your next answer will appear here." : "Turn on history to save answers."))
                 } else {
-                    ForEach(model.history) { item in
-                        SettingRow(item.answer.summary.isEmpty ? item.answer.explanation : item.answer.summary, detail: item.source) {
-                            Button("Open") { showAnswer(item.answer) }
-                                .accessibilityLabel("Open Saved Answer")
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                        TextField("Search questions, answers and models", text: $historyQuery)
+                            .textFieldStyle(.plain)
+                            .accessibilityIdentifier("history.search")
+                        if !historyQuery.isEmpty {
+                            Button("Clear Search", systemImage: "xmark.circle.fill") { historyQuery = "" }
+                                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
                         }
                     }
-                    Button("Clear History", role: .destructive) { clearHistory = true }
+                    if matches.isEmpty {
+                        ContentUnavailableView.search(text: historyQuery)
+                    }
+                    ForEach(matches) { item in
+                        HStack(spacing: 10) {
+                            Button { showAnswer(item.answer) } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.answer.summary.isEmpty ? item.answer.explanation : item.answer.summary)
+                                        .fontWeight(.medium).lineLimit(2)
+                                    Text(item.source).foregroundStyle(.secondary).lineLimit(2)
+                                    Text(item.created.formatted(date: .abbreviated, time: .shortened) + " · " + item.answer.model)
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Open saved answer")
+                            Menu {
+                                Button("Open Answer") { showAnswer(item.answer) }
+                                Button("Copy Answer") { model.copy(item.answer) }.disabled(item.answer.clipboardText.isEmpty)
+                                Divider()
+                                Button("Delete Answer", role: .destructive) { model.deleteHistoryEntry(item) }
+                            } label: {
+                                Label("Answer Actions", systemImage: "ellipsis.circle")
+                            }
+                            .labelStyle(.iconOnly)
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    Button("Clear History…", role: .destructive) { clearHistory = true }
                 }
             }
         }
         .formStyle(.grouped)
-        .controlSize(.regular)
+        .onChange(of: model.history.isEmpty) { _, empty in if empty { historyQuery = "" } }
     }
 
     private var providers: some View {
@@ -407,6 +486,11 @@ struct CapSettings: View {
                     ForEach(model.models) { Text($0.name).tag($0.name) }
                 }
                 Toggle("Deep analysis", isOn: $preferences.deep)
+                if preferences.model.isEmpty, let chosen = model.selectedModel {
+                    SettingsDetail("Automatic uses " + chosen.name + ". Turn off Deep analysis to favor speed.")
+                } else if !preferences.model.isEmpty && model.selectedModel == nil && !model.connecting {
+                    Button("Use Automatic Selection") { preferences.model = "" }
+                }
                 SettingRow("Installed models") {
                     Button("Refresh") { Task { await model.reconnect() } }.disabled(model.connecting)
                 }
@@ -451,7 +535,7 @@ struct CapSettings: View {
     }
 
     private var privacySummary: String {
-        let start = "Cap captures the screen when you use a capture command. It doesn’t save screenshots."
+        let start = "Cap takes one screenshot per capture and keeps it in memory. Optional Accessibility readers can add app details and open dropdown choices. Cropping removes both."
         guard let endpoint = model.selectedEndpoint else {
             return start + " Questions and any included images are processed by Ollama on this Mac."
         }
@@ -468,7 +552,7 @@ struct CapSettings: View {
     }
 
     private var diagnosticSummary: String {
-        "Cap \(versionLine)\nmacOS \(ProcessInfo.processInfo.operatingSystemVersionString)\nScreen recording: \(model.screenAuthorized ? "On" : "Off")\nProvider: \(model.providerLabel)\nStatus: \(model.phase.title)"
+        "Cap \(versionLine)\nmacOS \(ProcessInfo.processInfo.operatingSystemVersionString)\nScreen recording: \(model.screenAuthorized ? "On" : "Off")\nAccessibility: \(model.accessibilityAuthorized ? "On" : "Off")\nApp details: \(model.preferences.screenContext ? "On" : "Off")\nProvider: \(model.providerLabel)\nStatus: \(model.phase.title)"
     }
 
     private var permissionOn: some View {

@@ -7,6 +7,26 @@ enum DropdownReader {
         kAXRoleAttribute, kAXEnabledAttribute, kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute
     ]
 
+    // A missing enabled row would shift every signal after it. Accept the whole
+    // menu or none of it, counting only choices the user can actually select.
+    static func labels<Row>(in rows: [Row], allowRows: Bool, remaining: () -> Bool,
+                            attributes: (Row) -> [String: Any]?) -> [String] {
+        var labels = [String]()
+        for row in rows {
+            guard remaining(), let fields = attributes(row),
+                  let role = fields[kAXRoleAttribute] as? String else { return [] }
+            guard role == kAXMenuItemRole ||
+                    (allowRows && (role == kAXRowRole || role == kAXCellRole)),
+                  fields[kAXEnabledAttribute] as? Bool != false else { continue }
+            let title = [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute]
+                .lazy.compactMap { (fields[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            guard let title, labels.count < Question.maximumDropdownOptions else { return [] }
+            labels.append(title)
+        }
+        return remaining() ? labels : []
+    }
+
     nonisolated static func read(processID: pid_t) -> [String] {
         guard AXIsProcessTrusted(), !Task.isCancelled else { return [] }
         let app = AXUIElementCreateApplication(processID)
@@ -18,37 +38,29 @@ enum DropdownReader {
         func choices(in menu: AXUIElement, visibleChildren: [AXUIElement]? = nil, allowRows: Bool = false) -> [String] {
             let visible = visibleChildren ?? children(menu, attribute: kAXVisibleChildrenAttribute)
             let options = visible.isEmpty ? children(menu) : visible
-            return options.prefix(Question.maximumDropdownOptions).compactMap { option in
-                guard remaining() else { return nil }
-                let attributes = values(option, names: optionAttributes)
-                func attribute(_ name: String) -> Any? {
-                    if let attributes { return attributes[name] }
-                    return remaining() ? value(option, name) : nil
+            return labels(in: options, allowRows: allowRows, remaining: remaining) { option in
+                if let fields = AXRead.values(option, names: optionAttributes) { return fields }
+                var fields = [String: Any]()
+                for name in optionAttributes {
+                    guard remaining() else { return nil }
+                    fields[name] = AXRead.value(option, name)
                 }
-                guard let role = attribute(kAXRoleAttribute) as? String,
-                      role == (kAXMenuItemRole as String) ||
-                      (allowRows && [kAXRowRole as String, kAXCellRole as String].contains(role)),
-                      (attribute(kAXEnabledAttribute) as? Bool) != false else { return nil }
-                let title = (attribute(kAXTitleAttribute) as? String)
-                    ?? (attribute(kAXValueAttribute) as? String)
-                    ?? (attribute(kAXDescriptionAttribute) as? String)
-                guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
-                return title
+                return fields
             }
         }
 
-        if let menu = element(app, kAXShownMenuUIElementAttribute) {
+        if let menu = AXRead.element(app, kAXShownMenuUIElementAttribute) {
             let options = choices(in: menu)
             if !options.isEmpty { return options }
         }
 
         var focusedChain: [AXUIElement] = []
-        var focus = element(app, kAXFocusedUIElementAttribute)
+        var focus = AXRead.element(app, kAXFocusedUIElementAttribute)
         while let focused = focus, focusedChain.count < 8, remaining() {
             focusedChain.append(focused)
-            focus = element(focused, kAXParentAttribute)
+            focus = AXRead.element(focused, kAXParentAttribute)
         }
-        let window = remaining() ? element(app, kAXFocusedWindowAttribute) : nil
+        let window = remaining() ? AXRead.element(app, kAXFocusedWindowAttribute) : nil
         var queue = focusedChain + [window].compactMap { $0 }
         var seen = Set<AXUIElement>()
         var index = 0
@@ -57,8 +69,8 @@ enum DropdownReader {
             let item = queue[index]
             index += 1
             guard seen.insert(item).inserted else { continue }
-            let role = value(item, kAXRoleAttribute) as? String
-            if let shown = element(item, kAXShownMenuUIElementAttribute), shown != item {
+            let role = AXRead.value(item, kAXRoleAttribute) as? String
+            if let shown = AXRead.element(item, kAXShownMenuUIElementAttribute), shown != item {
                 let options = choices(in: shown)
                 if !options.isEmpty { return options }
             }
@@ -70,11 +82,11 @@ enum DropdownReader {
                 }
             }
             let selectorRoles = [kAXPopUpButtonRole as String, kAXComboBoxRole as String, kAXListRole as String]
-            if let role, selectorRoles.contains(role), value(item, kAXExpandedAttribute) as? Bool == true {
+            if let role, selectorRoles.contains(role), AXRead.value(item, kAXExpandedAttribute) as? Bool == true {
                 let options = choices(in: item, allowRows: true)
                 if !options.isEmpty { return options }
                 for child in children(item).prefix(10) where remaining() {
-                    let childRole = value(child, kAXRoleAttribute) as? String
+                    let childRole = AXRead.value(child, kAXRoleAttribute) as? String
                     if childRole == (kAXMenuRole as String) || childRole == (kAXListRole as String) {
                         let options = choices(in: child, allowRows: true)
                         if !options.isEmpty { return options }
@@ -90,25 +102,8 @@ enum DropdownReader {
         return []
     }
 
-    nonisolated private static func values(_ element: AXUIElement, names: [String]) -> [String: Any]? {
-        var result: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &result) == .success,
-              let attributes = result as? [Any], attributes.count == names.count else { return nil }
-        return Dictionary(uniqueKeysWithValues: zip(names, attributes))
-    }
-
-    nonisolated private static func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
-        var result: CFTypeRef?
-        return AXUIElementCopyAttributeValue(element, attribute as CFString, &result) == .success ? result : nil
-    }
-
-    nonisolated private static func element(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
-        guard let result = value(element, attribute), CFGetTypeID(result) == AXUIElementGetTypeID() else { return nil }
-        return (result as! AXUIElement)
-    }
-
     nonisolated private static func children(_ element: AXUIElement,
                                              attribute: String = kAXChildrenAttribute) -> [AXUIElement] {
-        value(element, attribute) as? [AXUIElement] ?? []
+        AXRead.value(element, attribute) as? [AXUIElement] ?? []
     }
 }

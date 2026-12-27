@@ -94,6 +94,10 @@ struct OnboardingView: View {
             heading("Choose a Model", "Run Ollama on this Mac without an account. If you already use another provider, add it later in Models.")
             if let local = model.selectedModel {
                 Label(local.name, systemImage: "checkmark.circle")
+                Text("For faster replies, turn off Deep analysis in Models. Keep screenshots enabled for diagrams and small answer labels.")
+                    .foregroundStyle(.secondary)
+            } else if !model.models.isEmpty {
+                Button("Use an installed model automatically") { model.preferences.model = "" }
             } else if model.connecting {
                 HStack(spacing: 9) {
                     ProgressView().controlSize(.small)
@@ -113,7 +117,7 @@ struct OnboardingView: View {
 
     private var permissionsContent: some View {
         VStack(alignment: .leading, spacing: 16) {
-            heading("Screen Recording", "Cap takes a screenshot when you use a capture command. It doesn’t record audio.")
+            heading("Screen Recording", "Only screen captures need this permission. You can type questions or open images without it. Cap never records audio.")
             if model.screenAuthorized {
                 Label("Screen & System Audio Recording is on.", systemImage: "checkmark.circle")
             } else {

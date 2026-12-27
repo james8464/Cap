@@ -1,10 +1,52 @@
 import AppKit
+import Carbon
+
+/// Coordinates are local to the display where the drag began, even across screens.
+struct RegionSelection {
+    private var start: CGPoint
+    private var end: CGPoint
+    private var cursor: CGPoint
+
+    init(at point: CGPoint) {
+        start = point
+        end = point
+        cursor = point
+    }
+
+    var rect: CGRect {
+        CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+               width: abs(end.x - start.x), height: abs(end.y - start.y))
+    }
+
+    mutating func update(to point: CGPoint, within bounds: CGRect, moving: Bool, square: Bool) {
+        guard point != cursor else { return }
+        defer { cursor = point }
+        if moving, !rect.isEmpty {
+            let current = rect
+            let dx = min(max(point.x - cursor.x, bounds.minX - current.minX), bounds.maxX - current.maxX)
+            let dy = min(max(point.y - cursor.y, bounds.minY - current.minY), bounds.maxY - current.maxY)
+            start = CGPoint(x: start.x + dx, y: start.y + dy)
+            end = CGPoint(x: end.x + dx, y: end.y + dy)
+        } else if square {
+            let dx = point.x - start.x
+            let dy = point.y - start.y
+            let side = min(max(abs(dx), abs(dy)),
+                           dx < 0 ? start.x - bounds.minX : bounds.maxX - start.x,
+                           dy < 0 ? start.y - bounds.minY : bounds.maxY - start.y)
+            end = CGPoint(x: start.x + (dx < 0 ? -side : side), y: start.y + (dy < 0 ? -side : side))
+        } else {
+            end = CGPoint(x: min(max(point.x, bounds.minX), bounds.maxX),
+                          y: min(max(point.y, bounds.minY), bounds.maxY))
+        }
+    }
+}
 
 @MainActor
 final class RegionPicker {
     private var panels: [NSPanel] = []
     private var continuation: CheckedContinuation<ScreenRegion?, Never>?
-    private var escapeMonitor: Any?
+    private var keyMonitor: Any?
+    private var screenObserver: NSObjectProtocol?
     private var selectionID: UUID?
 
     func choose() async -> ScreenRegion? {
@@ -29,18 +71,36 @@ final class RegionPicker {
                     let view = SelectionView(frame: CGRect(origin: .zero, size: screen.frame.size))
                     view.setAccessibilityElement(true)
                     view.setAccessibilityRole(.group)
-                    view.setAccessibilityLabel("Drag to select a region. Press Escape to cancel.")
+                    view.setAccessibilityLabel("Drag to select an area. Hold Shift for a square or Space to move. Press Escape to cancel.")
                     view.complete = { [weak self] rect in
+                        guard self?.selectionID == id else { return }
                         self?.finish(rect.map { ScreenRegion(displayID: displayID, rect: $0) })
                     }
                     panel.contentView = view
                     panels.append(panel)
                     panel.orderFrontRegardless()
                 }
-                escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                    guard event.keyCode == 53 else { return event }
-                    self?.finish(nil)
-                    return nil
+                screenObserver = NotificationCenter.default.addObserver(
+                    forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        if self?.selectionID == id { self?.finish(nil) }
+                    }
+                }
+                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+                    guard let self else { return event }
+                    if event.keyCode == kVK_Escape, event.type == .keyDown {
+                        finish(nil)
+                        return nil
+                    }
+                    if event.keyCode == kVK_Space,
+                       event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+                        for panel in panels {
+                            (panel.contentView as? SelectionView)?.moving = event.type == .keyDown
+                        }
+                        return nil
+                    }
+                    return event
                 }
                 (panels.first { $0.frame.contains(NSEvent.mouseLocation) } ?? panels.first)?.makeKey()
                 if Task.isCancelled || panels.isEmpty { finish(nil) }
@@ -54,8 +114,10 @@ final class RegionPicker {
 
     func finish(_ region: ScreenRegion?) {
         selectionID = nil
-        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
-        escapeMonitor = nil
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        screenObserver = nil
         panels.forEach { $0.orderOut(nil) }
         panels.removeAll()
         let current = continuation
@@ -69,8 +131,9 @@ final class RegionPicker {
 
     private final class SelectionView: NSView {
         var complete: ((CGRect?) -> Void)?
-        private var start: CGPoint?
-        private var selection: CGRect = .zero
+        var moving = false
+        private var drag: RegionSelection?
+        private var selection: CGRect { drag?.rect ?? .zero }
         override var isFlipped: Bool { true }
         override var acceptsFirstResponder: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -80,29 +143,34 @@ final class RegionPicker {
         }
 
         override func mouseDown(with event: NSEvent) {
-            start = convert(event.locationInWindow, from: nil)
-            selection = .zero
+            drag = RegionSelection(at: convert(event.locationInWindow, from: nil))
             needsDisplay = true
         }
 
         override func mouseDragged(with event: NSEvent) {
-            guard let start else { return }
+            let previous = selection
             let point = convert(event.locationInWindow, from: nil)
-            selection = CGRect(x: min(start.x, point.x), y: min(start.y, point.y),
-                               width: abs(point.x - start.x), height: abs(point.y - start.y)).intersection(bounds)
-            needsDisplay = true
+            drag?.update(to: point, within: bounds, moving: moving, square: event.modifierFlags.contains(.shift))
+            if previous.isEmpty || selection.isEmpty {
+                needsDisplay = true
+            } else {
+                // Include the dimensions label without redrawing the entire display on every event.
+                setNeedsDisplay(previous.union(selection).insetBy(dx: -128, dy: -36))
+            }
         }
 
         override func mouseUp(with event: NSEvent) {
             mouseDragged(with: event)
-            complete?(selection.width >= 12 && selection.height >= 12 ? selection : nil)
+            let valid = selection.width >= ScreenRegion.minimumSize && selection.height >= ScreenRegion.minimumSize
+            complete?(valid ? selection : nil)
         }
 
+        override func rightMouseDown(with event: NSEvent) { complete?(nil) }
         override func cancelOperation(_ sender: Any?) { complete?(nil) }
 
         override func draw(_ dirtyRect: NSRect) {
             NSColor.black.withAlphaComponent(0.28).setFill()
-            bounds.fill()
+            dirtyRect.fill()
             if selection.isEmpty {
                 drawHint()
                 return
@@ -121,20 +189,24 @@ final class RegionPicker {
         }
 
         private func drawHint() {
-            let text = NSAttributedString(string: "Drag to select an area  ·  Esc to cancel", attributes: [
+            let hint = bounds.width > 550
+                ? "Drag to select  ·  Shift for a square  ·  Space to move  ·  Esc to cancel"
+                : "Drag to select  ·  Esc to cancel"
+            let text = NSAttributedString(string: hint, attributes: [
                 .foregroundColor: NSColor.white,
-                .font: NSFont.systemFont(ofSize: 15, weight: .medium)
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium)
             ])
             let size = text.size()
-            let origin = CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2)
-            let label = CGRect(origin: origin, size: size).insetBy(dx: -12, dy: -6)
-            NSColor.black.withAlphaComponent(0.55).setFill()
-            NSBezierPath(roundedRect: label, xRadius: 8, yRadius: 8).fill()
+            let origin = CGPoint(x: (bounds.midX - size.width / 2).rounded(), y: 56)
+            let label = CGRect(origin: origin, size: size).insetBy(dx: -16, dy: -9)
+            NSColor.black.withAlphaComponent(0.72).setFill()
+            NSBezierPath(roundedRect: label, xRadius: label.height / 2, yRadius: label.height / 2).fill()
             text.draw(at: origin)
         }
 
         private func drawDimensions() {
-            let text = NSAttributedString(string: "\(Int(selection.width)) × \(Int(selection.height))", attributes: [
+            let sizeInPixels = ScreenRegion.pixelSize(for: selection.size, scale: window?.backingScaleFactor ?? 1)
+            let text = NSAttributedString(string: "\(Int(sizeInPixels.width)) × \(Int(sizeInPixels.height)) px", attributes: [
                 .foregroundColor: NSColor.white,
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
             ])

@@ -14,6 +14,13 @@ struct HistoryEntry: Codable, Identifiable {
         self.source = String(source.prefix(260))
         self.answer = answer
     }
+
+    func matches(_ query: String) -> Bool {
+        let terms = query.split(whereSeparator: \.isWhitespace)
+        guard !terms.isEmpty else { return true }
+        let fields = [source, answer.summary, answer.explanation, answer.model]
+        return terms.allSatisfy { term in fields.contains { $0.localizedStandardContains(String(term)) } }
+    }
 }
 
 struct HistoryStore {

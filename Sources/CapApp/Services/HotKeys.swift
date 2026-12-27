@@ -26,7 +26,9 @@ final class HotKeys {
             let owner = Unmanaged<HotKeys>.fromOpaque(userData).takeUnretainedValue()
             let id = key.id
             let signature = key.signature
-            Task { @MainActor [weak owner] in owner?.fire(id, signature: signature) }
+            // The application event target runs on the main event loop. Resolve the
+            // foreground window before another queued activation can change it.
+            MainActor.assumeIsolated { owner.fire(id, signature: signature) }
             return noErr
         }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &handler)
         guard status == noErr else { return Self.modes }

@@ -199,7 +199,7 @@ public struct EndpointClient: Sendable {
             throw error
         }
         guard (200..<300).contains(response.statusCode) else { throw EndpointError.response(response.statusCode) }
-        return try Self.decode(data, profile: profile).matchingDropdownOptions(question.choices)
+        return try Self.decode(data, profile: profile).matchingOptions(in: question)
     }
 
     private static func probeImage() throws -> Data {
@@ -248,6 +248,11 @@ public struct EndpointClient: Sendable {
         switch profile.api {
         case .chat:
             body["reasoning_effort"] = profile.reasoning?.rawValue
+            // Ollama's compatibility endpoint otherwise sometimes emits prose or YAML.
+            if InferenceHTTP.isLoopback(url.host), url.port == 11434, url.path == "/v1/chat/completions" {
+                body["response_format"] = ["type": "json_object"]
+                body["temperature"] = 0
+            }
             var content: Any = context
             if let image {
                 content = [
@@ -311,24 +316,24 @@ public struct EndpointClient: Sendable {
             guard let choices = response["choices"] as? [[String: Any]], let first = choices.first,
                   let message = first["message"] as? [String: Any] else { throw EndpointError.invalidResponse }
             text = (message["content"] as? String) ?? Self.textBlocks(message["content"], type: "text")
-            incomplete = first["finish_reason"] as? String == "length"
+            incomplete = (first["finish_reason"] as? String).map { $0 != "stop" } ?? false
         case .responses:
             guard let output = response["output"] as? [[String: Any]] else { throw EndpointError.invalidResponse }
             text = output.filter { $0["type"] as? String == "message" }
                 .map { Self.textBlocks($0["content"], type: "output_text") }
                 .filter { !$0.isEmpty }.joined(separator: "\n")
-            incomplete = response["status"] as? String == "incomplete"
+            incomplete = (response["status"] as? String).map { $0 != "completed" } ?? false
         case .messages:
             guard response["content"] is [[String: Any]] else { throw EndpointError.invalidResponse }
             text = Self.textBlocks(response["content"], type: "text")
-            incomplete = response["stop_reason"] as? String == "max_tokens"
+            incomplete = (response["stop_reason"] as? String).map { !["end_turn", "stop_sequence"].contains($0) } ?? false
         case .gemini:
             guard let candidates = response["candidates"] as? [[String: Any]], let first = candidates.first,
                   let content = first["content"] as? [String: Any],
                   let parts = content["parts"] as? [[String: Any]] else { throw EndpointError.invalidResponse }
             text = parts.filter { $0["thought"] as? Bool != true }
                 .compactMap { $0["text"] as? String }.joined(separator: "\n")
-            incomplete = first["finishReason"] as? String == "MAX_TOKENS"
+            incomplete = (first["finishReason"] as? String).map { $0 != "STOP" } ?? false
         }
         return try Answer.parse(text, model: response["model"] as? String ?? profile.model,
                                 calculation: nil, incomplete: incomplete)

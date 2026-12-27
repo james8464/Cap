@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Cap Safari Practice</title>
+<style>
+  body { background: #edf1fa; color: #172541; font: 24px system-ui }
+  main { margin: 60px auto; padding: 36px; max-width: 610px; background: white; border-radius: 20px }
+  label { display: block; padding: 14px; border: 1px solid #ccd; margin: 12px; border-radius: 12px }
+  input { margin-right: 18px }
+  button { background: #2549af; color: white; font: 18px system-ui; padding: 10px 24px; border: 0; border-radius: 10px }
+</style>
+<main>
+  <strong>Which number is the square of 3?</strong>
+  <label><input type="radio" name="q">6</label>
+  <label><input type="radio" name="q" id="nine">9</label>
+  <label><input type="radio" name="q">12</label>
+  <label><input type="radio" name="q">15</label>
+  <button onclick="this.textContent = document.getElementById('nine').checked ? 'Correct' : 'Try again'">Check answer</button>
+</main>
+</html>

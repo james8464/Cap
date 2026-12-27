@@ -1,0 +1,82 @@
+import AppKit
+import CapCore
+import XCTest
+@testable import CapApp
+
+final class ImageReaderTests: XCTestCase {
+    private func benchmark() throws -> CGImage {
+        let file = try XCTUnwrap(Bundle.module.url(forResource: "cap-benchmark-input",
+                                                  withExtension: "png", subdirectory: "Fixtures"))
+        return try ImageReader.load(file)
+    }
+
+    func testBenchmarkThroughVisionAndCalculator() async throws {
+        let result = try await ImageReader.recognizeLayout(benchmark())
+        let answer = try Answer.exactCount(for: Question(text: result.text))
+        XCTAssertEqual(answer?.calculation?.result, 1_103_735, result.text)
+        XCTAssertFalse(result.nearEdge)
+        XCTAssertFalse(result.uncertainRows)
+    }
+
+    func testTimedOutAccurateReaderFallsBackToQuickRecognition() async throws {
+        let result = try await ImageReader.recognizeLayout(benchmark(), accurateTimeout: 0)
+        XCTAssertTrue(result.usedFastRecognition)
+        XCTAssertTrue(result.text.contains("divisible by 7"), result.text)
+    }
+
+    func testSmallTextOnLargeDisplay() async throws {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 3200, height: 2000, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 3200, height: 2000))
+        context.interpolationQuality = .high
+        context.draw(try benchmark(), in: CGRect(x: 0, y: 1000, width: 852, height: 252))
+        let image = try XCTUnwrap(context.makeImage())
+        let result = try await ImageReader.recognizeLayout(image)
+        XCTAssertTrue(result.text.localizedCaseInsensitiveContains("Combinatorics"), result.text)
+        XCTAssertTrue(result.text.contains("divisible by 7"), result.text)
+        XCTAssertTrue(result.nearEdge)
+    }
+
+    func testRejectsInvalidJPEGParameters() throws {
+        let image = try benchmark()
+        XCTAssertThrowsError(try ImageReader.encode(image, longestEdge: 0, quality: 0.8))
+        XCTAssertThrowsError(try ImageReader.encode(image, longestEdge: 800, quality: .nan))
+    }
+
+    func testCancelledWorkReturnsCancellation() async throws {
+        let image = try benchmark()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await ImageReader.recognizeLayout(image)
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+    }
+
+    func testGapUsesTypicalSpacingDespiteOneCompressedRow() throws {
+        let lines: [ImageReader.Line] = [
+            ("Which value? ", 0.91), ("10", 0.81), ("12", 0.74),
+            ("13", 0.64), ("16", 0.44), ("21", 0.34)
+        ].map { value, y in
+            (value, CGRect(x: 0.015, y: y, width: 0.04, height: 0.025))
+        }
+        let gap = try XCTUnwrap(ImageReader.missingRow(in: lines))
+        XCTAssertEqual(gap.index, 4)
+        XCTAssertTrue(gap.region.contains(CGPoint(x: 0.035, y: 0.5525)))
+        XCTAssertEqual(gap.region.minX, 0, accuracy: 0.001)
+    }
+
+    func testCompressedRowDoesNotImplyMissingRows() {
+        let lines: [ImageReader.Line] = [
+            ("Which value?", 0.9), ("10", 0.8), ("12", 0.745), ("13", 0.645), ("16", 0.545)
+        ].map { value, y in
+            (value, CGRect(x: 0.2, y: y, width: 0.04, height: 0.025))
+        }
+        XCTAssertNil(ImageReader.missingRow(in: lines))
+    }
+}

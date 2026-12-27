@@ -5,12 +5,24 @@ public struct LocalModel: Codable, Identifiable, Equatable, Sendable {
     let size: Int64
     let capabilities: [String]?
 
+    // Leave room for the OS, other apps, the image encoder and the context cache.
+    public static func recommended(in models: [LocalModel], deep: Bool,
+                                   memory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> LocalModel? {
+        let vision = models.filter(\.supportsVision)
+        let candidates = vision.isEmpty ? models : vision
+        if deep, let best = candidates.filter({ $0.size <= Int64(memory / 3) }).max(by: { $0.size < $1.size }) {
+            return best
+        }
+        return candidates.min { $0.size < $1.size }
+    }
+
     public var id: String { name }
     public var supportsVision: Bool { capabilities?.contains("vision") == true }
     public var supportsThinking: Bool { capabilities?.contains("thinking") == true }
 }
 
 public enum InferenceError: LocalizedError {
+    case timedOut, modelUnavailable
     case offline
     case noLocalModels
     case remoteModel
@@ -23,6 +35,8 @@ public enum InferenceError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
+        case .timedOut: "Ollama took too long. Try a smaller model or turn off Deep analysis in Models."
+        case .modelUnavailable: "This model is no longer installed. Choose Automatic or another installed model in Models."
         case .offline: "Cap couldn't reach Ollama on this Mac. Open Ollama or run ollama serve, then reconnect."
         case .noLocalModels: "Ollama is running. Install a local model, then reconnect."
         case .remoteModel: "Select a model installed on this Mac. Cap only uses local models."
@@ -78,18 +92,19 @@ public struct Ollama: Sendable {
         var calculation: Calculation?
         for step in 0...2 {
             try Task.checkCancellation()
+            let allowTools = calculationTool && step < 2
             let payload = ChatRequest(
                 model: model.name, messages: messages,
-                tools: calculationTool && step < 2 ? [.counter] : nil,
-                think: thinking,
+                tools: allowTools ? [.counter] : nil,
+                think: thinking, format: allowTools ? nil : "json",
                 options: Options(temperature: deep ? 0.1 : 0.2, numCtx: deep ? 12288 : 8192, numPredict: deep ? 8192 : 2048)
             )
             let response: Reply = try await request("api/chat", body: payload)
             let calls = response.message.toolCalls ?? []
             if calls.isEmpty {
                 return try Answer.parse(response.message.content, model: response.model ?? model.name,
-                                        calculation: calculation, incomplete: response.doneReason == "length")
-                    .matchingDropdownOptions(question.choices)
+                                        calculation: calculation, incomplete: response.incomplete)
+                    .matchingOptions(in: question)
             }
             guard calculationTool, step < 2, calls.count <= 3 else { throw InferenceError.tooManyTools }
             messages.append(response.message)
@@ -122,6 +137,7 @@ public struct Ollama: Sendable {
 
     private func request<Body: Encodable, Response: Decodable>(_ path: String, body: Body?) async throws -> Response {
         var request = URLRequest(url: Self.endpoint.appendingPathComponent(path))
+        if path == "api/show" { request.timeoutInterval = 15 }
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -132,11 +148,14 @@ public struct Ollama: Sendable {
         let (data, response): (Data, HTTPURLResponse)
         do {
             (data, response) = try await InferenceHTTP.data(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            throw InferenceError.timedOut
         } catch let error as URLError where [.badServerResponse, .cannotConnectToHost, .networkConnectionLost,
                                              .notConnectedToInternet].contains(error.code) {
             throw InferenceError.offline
         }
         guard (200..<300).contains(response.statusCode) else {
+            if response.statusCode == 404 && path != "api/tags" { throw InferenceError.modelUnavailable }
             let error = try? JSONDecoder().decode(ServerError.self, from: data)
             throw InferenceError.server(error?.error ?? "Ollama returned HTTP \(response.statusCode).")
         }
@@ -282,6 +301,7 @@ public struct Ollama: Sendable {
         let messages: [Message]
         let tools: [Tool]?
         let think: Think?
+        let format: String?
         let stream = false
         let options: Options
     }
@@ -300,9 +320,11 @@ public struct Ollama: Sendable {
     private struct Reply: Decodable {
         let message: Message
         let model: String?
+        let done: Bool?
         let doneReason: String?
+        var incomplete: Bool { done == false || (doneReason ?? "stop") != "stop" }
         enum CodingKeys: String, CodingKey {
-            case message, model
+            case message, model, done
             case doneReason = "done_reason"
         }
     }

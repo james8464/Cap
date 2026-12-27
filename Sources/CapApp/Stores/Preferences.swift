@@ -38,6 +38,7 @@ final class Preferences {
     var pulseOn: Double { didSet { defaults.set(pulseOn, forKey: "pulseOn") } }
     var pulseOff: Double { didSet { defaults.set(pulseOff, forKey: "pulseOff") } }
     var imageSize: Int { didSet { defaults.set(imageSize, forKey: "imageSize") } }
+    var screenContext: Bool { didSet { defaults.set(screenContext, forKey: "screenContext") } }
     var dropdowns: Bool { didSet { defaults.set(dropdowns, forKey: "dropdowns") } }
     var reviewCaptures: Bool { didSet { defaults.set(reviewCaptures, forKey: "reviewCaptures") } }
     var history: Bool { didSet { defaults.set(history, forKey: "history") } }
@@ -73,6 +74,7 @@ final class Preferences {
         pulseOff = (100...1000).contains(off) ? off : 350
         let requestedSize = defaults.integer(forKey: "imageSize")
         imageSize = [1200, 1600, 2400].contains(requestedSize) ? requestedSize : 1600
+        screenContext = defaults.bool(forKey: "screenContext")
         dropdowns = defaults.bool(forKey: "dropdowns")
         reviewCaptures = defaults.bool(forKey: "reviewCaptures")
         history = defaults.bool(forKey: "history")

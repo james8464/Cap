@@ -17,8 +17,11 @@ The candidate ZIP and its checksum are written under `dist/release-candidate/`. 
 Use a team’s **Developer ID Application** certificate and its private key installed in the signing Mac’s Keychain. Set up a notarytool Keychain profile with Apple’s tools. Provide the profile’s name rather than putting passwords or API keys in the repository. [Apple distribution signing](https://developer.apple.com/developer-id/) · [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 ```sh
+CAP_NOTARY_PROFILE=cap-notary ./script/release.sh --preflight
 CAP_NOTARY_PROFILE=cap-notary ./script/release.sh
 ```
+
+Preflight checks the signing identity, tool availability and profile name without contacting Apple. It cannot verify authentication.
 
 Set `CAP_SIGNING_IDENTITY` to an exact Developer ID Application certificate name or its SHA-1 fingerprint if the keychain has multiple matching certificates. `CAP_VERSION` and `CAP_BUILD` override the defaults in `Assets/Bundle/Info.plist`. Use a new build number for a new public artifact.
 
@@ -30,7 +33,15 @@ Before distributing the public ZIP, try the downloaded archive on a clean user a
 
 See [Privacy](PRIVACY.md) for what Cap processes locally and what it sends to an endpoint you configure.
 
-## Current candidate
+## Build 4 verification
+
+The 1.0 (4) local candidate contains arm64 and x86_64 executables targeting macOS 14. Packaging verified the hardened ad-hoc signature, bundle metadata, privacy manifest syntax, extracted copy and SHA-256 checksum. The icon compiler could not build the layered catalog, so this ZIP uses the bundled static icon.
+
+On macOS 27.2.1, the native release run passed 65 of 67 tests with no failures. The OpenCode credential and the command-line pasteboard service were unavailable. The live local practice quiz and dropdown text cases took 6.7 and 6.2 seconds respectively. These exclude capture and OCR. The Intel suites ran under Rosetta with 60 passes and seven skips (live services and pasteboard). The first Intel review test expired before the app's OCR deadline. Allowing 25 seconds for the transition fixed the test on both architectures without changing runtime behavior.
+
+Fresh preferences were tested in an isolated defaults suite. A clean user installation, physical Intel hardware, macOS 14 and a new Safari capture with this build are still pending. The local signing preflight found no Developer ID Application identity. Public distribution requires signing, notarization and the final Gatekeeper check. This direct-download candidate has no App Sandbox entitlement. A Mac App Store build needs separate sandbox testing for Accessibility, Caps Lock feedback and file access.
+
+## Build 3 baseline
 
 The `1.0 (3)` candidate passed checksum, bundle metadata, Hardened Runtime signature, and ZIP extraction checks. Both executable slices declare macOS 14. The extracted app launched on Apple silicon with macOS 27.2.1. The first benchmark import opened capture review when text recognition was unavailable. A second import recognized the text and returned **1,103,735**. The production test suite had 42 passes, including live local Ollama text, OpenAI-compatible text, and vision checks. The hosted OpenCode test was skipped.
 

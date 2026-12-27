@@ -8,15 +8,59 @@ struct ImageReader {
     struct Recognition: Sendable {
         let text: String
         let nearEdge: Bool
+        let uncertainRows: Bool
+        let usedFastRecognition: Bool
+    }
+
+    // Vision may skip a single-digit radio option. Infer only the rectangle to
+    // re-read, never the number. Coordinates are normalized from the lower left.
+    typealias Line = (String, CGRect)
+
+    static func numericOption(_ text: String) -> String? {
+        var value = text.trimmingCharacters(in: .whitespaces)
+        if let marker = value.first, "○●◯•".contains(marker) {
+            value = value.dropFirst().trimmingCharacters(in: .whitespaces)
+        }
+        return Int(value) == nil ? nil : value
+    }
+
+    static func missingRow(in lines: [Line]) -> (index: Int, region: CGRect)? {
+        guard let prompt = lines.lastIndex(where: {
+            $0.0.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+        }) else { return nil }
+        let rows = lines.dropFirst(prompt + 1).prefix(9).prefix { numericOption($0.0) != nil }
+        guard (3...8).contains(rows.count), let first = rows.first?.1 else { return nil }
+        let height = first.height
+        guard height > 0, rows.allSatisfy({ abs($0.1.minX - first.minX) < 2 * height }) else { return nil }
+        // A compressed pair shouldn't make every other gap look like a missing option.
+        // The lower median still detects a double gap when only three rows are visible.
+        let gaps = zip(rows, rows.dropFirst()).map { $0.0.1.midY - $0.1.1.midY }.sorted()
+        let step = gaps[(gaps.count - 1) / 2]
+        guard gaps[0] > 1.4 * height else { return nil }
+        var previous = lines[prompt].1.midY
+        for index in rows.indices {
+            let box = rows[index].1
+            let ratio = (previous - box.midY) / step
+            if (1.65...2.35).contains(ratio) {
+                let center = (previous + box.midY) / 2
+                let region = CGRect(x: first.minX - height, y: center - 0.4 * step,
+                                    width: max(first.width + height * 2, height * 8), height: step * 0.8)
+                return (index, region.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)))
+            }
+            previous = box.midY
+        }
+        return nil
     }
 
     nonisolated static func load(_ url: URL) throws -> CGImage {
+        try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 3840
               ] as CFDictionary) else { throw CaptureError.invalidImage }
+        try Task.checkCancellation()
         return image
     }
 
@@ -24,11 +68,24 @@ struct ImageReader {
         try await recognizeLayout(image).text
     }
 
-    nonisolated static func recognizeLayout(_ image: CGImage) async throws -> Recognition {
+    nonisolated static func recognizeLayout(_ image: CGImage, accurateTimeout: TimeInterval = 6) async throws -> Recognition {
+        do {
+            return try await recognize(image, level: .accurate, timeout: accurateTimeout)
+        } catch RecognitionError.timeout {
+            // First use can block in model initialization, even with CPU compute selected.
+            // Give the lighter recognizer a separate serial queue so it can still make progress.
+            return try await recognize(image, level: .fast, timeout: 6)
+        }
+    }
+
+    private static func recognize(_ image: CGImage, level: VNRequestTextRecognitionLevel,
+                                  timeout: TimeInterval) async throws -> Recognition {
+        try Task.checkCancellation()
+        guard timeout > 0 else { throw RecognitionError.timeout }
         let work = RecognitionWork()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                work.start(image, continuation: continuation)
+                work.start(image, level: level, timeout: timeout, continuation: continuation)
             }
         } onCancel: {
             work.cancel(CancellationError())
@@ -36,13 +93,17 @@ struct ImageReader {
     }
 
     nonisolated static func encode(_ image: CGImage, longestEdge: Int, quality: Double) throws -> Data {
-        guard let source = resize(image, longestEdge: longestEdge) else { throw CaptureError.invalidImage }
+        try Task.checkCancellation()
+        guard longestEdge > 0, (0...1).contains(quality),
+              let source = resize(image, longestEdge: longestEdge) else { throw CaptureError.invalidImage }
+        try Task.checkCancellation()
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
             throw CaptureError.invalidImage
         }
         CGImageDestinationAddImage(destination, source, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw CaptureError.invalidImage }
+        try Task.checkCancellation()
         return data as Data
     }
 
@@ -66,16 +127,22 @@ private enum RecognitionError: LocalizedError {
 }
 
 private final class RecognitionWork: @unchecked Sendable {
-    private static let queue = DispatchQueue(label: "app.localcap.vision", qos: .userInitiated)
+    private static let queue = DispatchQueue(label: "app.localcap.vision", qos: .userInitiated,
+                                             autoreleaseFrequency: .workItem)
+    private static let fallbackQueue = DispatchQueue(label: "app.localcap.vision.fast", qos: .userInitiated,
+                                                     autoreleaseFrequency: .workItem)
     private let lock = NSLock()
     private let request = VNRecognizeTextRequest()
     private var continuation: CheckedContinuation<ImageReader.Recognition, Error>?
     private var result: Result<ImageReader.Recognition, Error>?
-    private var running = false
+    private var pendingImage: CGImage?
+    private var performing = false
 
-    func start(_ image: CGImage, continuation: CheckedContinuation<ImageReader.Recognition, Error>) {
+    func start(_ image: CGImage, level: VNRequestTextRecognitionLevel, timeout: TimeInterval,
+               continuation: CheckedContinuation<ImageReader.Recognition, Error>) {
         let early: Result<ImageReader.Recognition, Error>? = lock.withLock {
             if let result { return result }
+            pendingImage = image
             self.continuation = continuation
             return nil
         }
@@ -83,39 +150,71 @@ private final class RecognitionWork: @unchecked Sendable {
             continuation.resume(with: early)
             return
         }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 15) { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout) { [weak self] in
             self?.cancel(RecognitionError.timeout)
         }
-        Self.queue.async {
-            let shouldRun = self.lock.withLock {
-                guard self.result == nil else { return false }
-                self.running = true
-                return true
+        // Keep the screenshot out of the queued closure so cancellation releases it immediately.
+        let queue = level == .accurate ? Self.queue : Self.fallbackQueue
+        queue.async {
+            let image = self.lock.withLock {
+                defer { self.pendingImage = nil }
+                return self.pendingImage
             }
-            guard shouldRun else { return }
-            do {
-                self.request.recognitionLevel = .accurate
-                self.request.usesLanguageCorrection = true
-                // CPU OCR prevents the Neural Engine compiler holding up the capture workflow.
-                for (stage, devices) in try self.request.supportedComputeStageDevices {
-                    if let cpu = devices.first(where: { if case .cpu = $0 { return true }; return false }) {
-                        self.request.setComputeDevice(cpu, for: stage)
-                    }
-                }
-                try VNImageRequestHandler(cgImage: image, options: [:]).perform([self.request])
-                let lines = (self.request.results ?? []).compactMap { observation in
-                    observation.topCandidates(1).first.map { ($0.string, observation.boundingBox) }
-                }
-                let inset = CGRect(x: 0.02, y: 0.02, width: 0.96, height: 0.96)
-                let recognition = ImageReader.Recognition(
-                    text: lines.map { $0.0 }.joined(separator: "\n"),
-                    nearEdge: lines.contains { !inset.contains($0.1) }
-                )
-                _ = self.finish(.success(recognition))
-            } catch {
-                _ = self.finish(.failure(error))
+            guard let image else { return }
+            _ = self.finish(Result { try self.recognize(image, level: level) })
+        }
+    }
+
+    private func recognize(_ image: CGImage, level: VNRequestTextRecognitionLevel) throws -> ImageReader.Recognition {
+        request.recognitionLevel = level
+        request.usesLanguageCorrection = true
+        // Prefer CPU OCR to reduce contention with local inference.
+        for (stage, devices) in try request.supportedComputeStageDevices {
+            if let cpu = devices.first(where: { if case .cpu = $0 { return true }; return false }) {
+                request.setComputeDevice(cpu, for: stage)
             }
         }
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try perform(handler)
+        var lines = (request.results ?? []).compactMap { observation in
+            observation.topCandidates(1).first.map { ($0.string, observation.boundingBox) }
+        }
+        var uncertain = false
+        if let gap = ImageReader.missingRow(in: lines) {
+            uncertain = true
+            request.regionOfInterest = gap.region
+            request.usesLanguageCorrection = false
+            request.minimumTextHeight = 0.005
+            if (try? perform(handler)) != nil,
+               let observations = request.results, observations.count == 1,
+               let candidate = observations[0].topCandidates(1).first, candidate.confidence >= 0.7,
+               let value = ImageReader.numericOption(candidate.string) {
+                let neighbor = lines[gap.index].1
+                let box = neighbor.offsetBy(dx: 0, dy: gap.region.midY - neighbor.midY)
+                lines.insert((value, box), at: gap.index)
+                uncertain = ImageReader.missingRow(in: lines) != nil
+            }
+        }
+        let inset = CGRect(x: 0.02, y: 0.02, width: 0.96, height: 0.96)
+        return ImageReader.Recognition(
+            text: lines.map { $0.0 }.joined(separator: "\n"),
+            nearEdge: lines.contains { !inset.contains($0.1) },
+            uncertainRows: uncertain,
+            usedFastRecognition: level == .fast
+        )
+    }
+
+    private func perform(_ handler: VNImageRequestHandler) throws {
+        try lock.withLock {
+            guard result == nil else { throw CancellationError() }
+            performing = true
+        }
+        let outcome = Result { try handler.perform([request]) }
+        try lock.withLock {
+            performing = false
+            guard result == nil else { throw CancellationError() }
+        }
+        try outcome.get()
     }
 
     func cancel(_ error: Error) {
@@ -128,9 +227,10 @@ private final class RecognitionWork: @unchecked Sendable {
         let (waiting, shouldCancel) = lock.withLock { () -> (CheckedContinuation<ImageReader.Recognition, Error>?, Bool) in
             guard self.result == nil else { return (nil, false) }
             self.result = result
+            pendingImage = nil
             let waiting = continuation
             continuation = nil
-            return (waiting, running)
+            return (waiting, performing)
         }
         waiting?.resume(with: result)
         return shouldCancel

@@ -34,13 +34,21 @@ final class WorkspaceModel {
     var currentImage: CGImage?
     var reviewText = ""
     var reviewIncludesImage = false
+    var reviewHint = ""
+    var reviewIncludesContext = true
+    var reviewIncludesChoices = true
     private(set) var captureDraft: CaptureDraft?
     var answer: Answer?
     var history: [HistoryEntry]
-    var phase: Phase = .idle
+    private(set) var analysisStarted = Date()
+    var phase: Phase = .idle {
+        didSet { if phase == .analyzing && oldValue != .analyzing { analysisStarted = Date() } }
+    }
     var error: String?
     var needsCapturePermission = false
     var feedbackNotice: String?
+    private(set) var pulseStatus: String?
+    private(set) var canRetrySignal = false
     var pulseTestStatus: String?
     private(set) var dropdownTestState: DropdownTestState = .idle
     var models: [LocalModel] = []
@@ -48,6 +56,9 @@ final class WorkspaceModel {
     var connecting = false
     var screenAuthorized = CaptureService.authorized
     private(set) var accessibilityAuthorized = AXIsProcessTrusted()
+    private(set) var shortcutStatus: String?
+    @ObservationIgnored private var shortcutsPaused = false
+    @ObservationIgnored private var recoveryObservers: [NSObjectProtocol] = []
     var shortcutConflicts: [CaptureMode] = []
     private var copiedAnswer: Answer?
     var hasCopied: Bool {
@@ -59,7 +70,7 @@ final class WorkspaceModel {
     var isSampleAnswer = false
     var onReveal: (() -> Void)?
     var onReview: (() -> Void)?
-    var onShowLastAnswer: ((Answer) -> Void)?
+    var onShowAnswer: ((Answer) -> Void)?
     var onPracticeShortcut: (() -> Bool)?
     private(set) var lastAnswer: Answer?
     private(set) var lastAnswerShortcutAvailable = false
@@ -70,24 +81,31 @@ final class WorkspaceModel {
     @ObservationIgnored private let picker = RegionPicker()
     @ObservationIgnored private let hotKeys = HotKeys()
     @ObservationIgnored private let feedback = AnswerFeedback()
-    @ObservationIgnored private let historyStore = HistoryStore()
+    @ObservationIgnored private let historyStore: HistoryStore
     @ObservationIgnored private let logger = Logger(subsystem: "app.localcap.Cap", category: "workflow")
     @ObservationIgnored private var currentJob: Task<Void, Never>?
     @ObservationIgnored private var dropdownTest: Task<Void, Never>?
     @ObservationIgnored private var jobID: UUID?
+    @ObservationIgnored private var cancelJob: (() -> Void)?
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
     @ObservationIgnored private var lastOtherPID: pid_t?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var lastModelAnswer: (key: AnswerKey, answer: Answer)?
 
-    init(preferences: Preferences? = nil) {
+    init(preferences: Preferences? = nil, historyStore: HistoryStore = HistoryStore()) {
+        self.historyStore = historyStore
         self.preferences = preferences ?? Preferences()
         history = historyStore.load()
         lastAnswer = history.first?.answer
     }
 
     var selectedModel: LocalModel? {
-        preferences.model.isEmpty ? models.first : models.first(where: { $0.name == preferences.model })
+        localModel(deep: preferences.deep)
+    }
+
+    private func localModel(deep: Bool) -> LocalModel? {
+        preferences.model.isEmpty ? LocalModel.recommended(in: models, deep: deep)
+            : models.first(where: { $0.name == preferences.model })
     }
 
     var selectedEndpoint: EndpointProfile? {
@@ -151,7 +169,7 @@ final class WorkspaceModel {
 
     func answerPreview(limit: Int, for previous: Answer? = nil) -> String? {
         guard let answer = previous ?? answer else { return nil }
-        let value = answer.choices.isEmpty
+        let value = answer.choices.isEmpty || answer.unresolvedChoice
             ? (answer.summary.isEmpty ? answer.explanation : answer.summary)
             : answer.choices.joined(separator: ", ")
         guard let line = value.split(whereSeparator: \.isNewline).first else { return nil }
@@ -173,6 +191,19 @@ final class WorkspaceModel {
             }
         }
         registerShortcuts()
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.didTerminateApplicationNotification] {
+            recoveryObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.shortcutsPaused else { return }
+                    if name == NSWorkspace.didWakeNotification || !self.shortcutConflicts.isEmpty ||
+                        !self.lastAnswerShortcutAvailable {
+                        self.registerShortcuts()
+                    }
+                }
+            })
+        }
         await reconnect()
     }
 
@@ -181,14 +212,18 @@ final class WorkspaceModel {
     }
 
     func pauseShortcuts() {
+        shortcutsPaused = true
         hotKeys.stop()
     }
 
     @discardableResult
     func registerShortcuts(overrides: [CaptureMode: CaptureShortcut]? = nil) -> [CaptureMode] {
+        shortcutsPaused = false
         let conflicted = hotKeys.register(overrides: overrides ?? preferences.shortcuts, capture: { [weak self] mode in
             guard let self else { return }
             logger.info("Global capture shortcut received for \(mode.rawValue, privacy: .public).")
+            shortcutStatus = phase.busy ? "Shortcut received while busy · " + phase.title :
+                "Last shortcut received · " + shortcut(for: mode).description
             capture(mode)
         }, showLast: { [weak self] in self?.showLastAnswer() })
         lastAnswerShortcutAvailable = hotKeys.lastAnswerRegistered
@@ -221,9 +256,11 @@ final class WorkspaceModel {
         lastModelAnswer = nil
         defer { connecting = false }
         do {
-            models = try await ollama.models()
+            let available = try await ollama.models()
+            try Task.checkCancellation()
+            models = available
             connectionError = models.isEmpty ? InferenceError.noLocalModels.localizedDescription : nil
-        } catch {
+        } catch is CancellationError { return } catch {
             models = []
             connectionError = error.localizedDescription
         }
@@ -236,54 +273,60 @@ final class WorkspaceModel {
         accessibilityAuthorized = accessibility
     }
 
-    func capture(_ mode: CaptureMode, revealFailure: Bool = true, replacing previous: CaptureDraft? = nil,
+    func capture(_ mode: CaptureMode, window: CaptureService.WindowChoice? = nil, revealFailure: Bool = true, replacing previous: CaptureDraft? = nil,
                  onCancellation: (() -> Void)? = nil, onCaptureFinished: (() -> Void)? = nil) {
+        guard phase != .reviewing || previous != nil else { onReview?(); return }
         if mode == .pointer, onPracticeShortcut?() == true { return }
-        refreshPermission()
-        let preferredPID = NSWorkspace.shared.frontmostApplication.flatMap { app in
-            app.processIdentifier == ProcessInfo.processInfo.processIdentifier ? lastOtherPID : app.processIdentifier
-        }
         guard !phase.busy else { return }
+        let target = window?.target ?? CaptureService.target(for: mode, lastOtherPID: lastOtherPID)
+        refreshPermission()
         guard screenAuthorized else {
+            if previous != nil {
+                feedbackNotice = CaptureError.permission.localizedDescription
+                onReview?()
+                return
+            }
             clearWorkspace()
             feedback.stopPulse()
             fail(CaptureError.permission)
             if revealFailure { onReveal?() }
             return
         }
+        let instructions = previous == nil ? hint : reviewHint
         submit(initial: mode == .region ? .selecting : .capturing, reveal: true, revealFailure: revealFailure,
-               source: .screen, replacing: previous, onCancellation: onCancellation) { [self] endpoint in
+               source: .screen, replacing: previous, forceReview: window != nil, onCancellation: onCancellation) { [self] endpoint in
             var region: ScreenRegion?
             if mode == .region {
                 guard let selected = await picker.choose() else { throw CancellationError() }
                 region = selected
-                try await Task.sleep(for: .milliseconds(90))
             }
             defer {
                 if !Task.isCancelled { onCaptureFinished?() }
             }
             phase = .capturing
-            let dropdownPID = mode == .pointer && preferences.dropdowns ? preferredPID : nil
+            let dropdownPID = mode == .pointer && preferences.dropdowns ? target.processID : nil
             async let dropdownChoices = Self.readDropdownOptions(processID: dropdownPID)
-            let image = try await captureService.capture(mode, region: region, preferredPID: preferredPID)
+            let readContext = preferences.screenContext && accessibilityAuthorized
+            let capture = try await captureService.capture(mode, region: region, target: target, includeContext: readContext)
             let choices = await dropdownChoices
             if dropdownPID != nil {
                 logger.info("Dropdown capture found \(choices.count, privacy: .public) enabled options.")
             }
-            return try await self.prepare(image: image, endpoint: endpoint, choices: choices, pointer: mode == .pointer,
-                                          hint: previous?.input.hint)
+            return try await prepare(image: capture.image, endpoint: endpoint, choices: choices, pointer: mode == .pointer,
+                                     hint: instructions, screen: readContext ? capture : nil)
         }
     }
 
     func useImage(_ url: URL) {
+        guard phase != .reviewing else { onReview?(); return }
         submit(initial: .reading, reveal: true, source: .file) { [self] endpoint in
             let image = try await Self.background { try ImageReader.load(url) }
             return try await self.prepare(image: image, endpoint: endpoint)
         }
     }
 
-    func showSampleAnswer() {
-        guard !phase.busy else { return }
+    func showSampleAnswer(reveal: Bool = false) {
+        guard !phase.busy, phase != .reviewing else { return }
         clearWorkspace()
         recognizedText = "Which is the largest ocean on Earth?"
         let sample = Answer(summary: "Pacific Ocean",
@@ -293,6 +336,7 @@ final class WorkspaceModel {
         isSampleAnswer = true
         phase = .done
         presentPulses(sample)
+        if reveal { onShowAnswer?(sample) }
     }
 
     func testAnswerSound() {
@@ -308,7 +352,7 @@ final class WorkspaceModel {
         return try await endpointClient.verify(profile: profile, key: key)
     }
 
-    func testDropdownReader() {
+    func testDropdownReader(in target: NSRunningApplication? = nil) {
         refreshPermission()
         guard accessibilityAuthorized else {
             dropdownTestState = .failed("Allow Accessibility access in System Settings.")
@@ -316,13 +360,14 @@ final class WorkspaceModel {
         }
         dropdownTest?.cancel()
         let delay = 8.0
-        dropdownTestState = .waiting(Date().addingTimeInterval(delay))
+        dropdownTestState = .waiting(Date().addingTimeInterval(delay), target?.localizedName)
         dropdownTest = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard let self,
-                  let app = NSWorkspace.shared.frontmostApplication,
+                  let app = target ?? NSWorkspace.shared.frontmostApplication,
+                  !app.isTerminated, app.activationPolicy == .regular,
                   app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
-                self?.dropdownTestState = .failed("Switch to another app before the countdown ends.")
+                self?.dropdownTestState = .failed("Open the app and choose it from the test menu.")
                 return
             }
             let options = await Self.readDropdownOptions(processID: app.processIdentifier)
@@ -359,11 +404,30 @@ final class WorkspaceModel {
                        offMilliseconds: Int(preferences.pulseOff), completion: completion)
     }
 
+    func retrySignal() {
+        guard canRetrySignal, let answer, phase == .done, !answer.requiresReview else { return }
+        presentPulses(answer)
+    }
+
     private func presentPulses(_ answer: Answer) {
         guard preferences.pulses else { return }
-        playPulses(answer.capsLockPulses) { [weak self] result in
-            if case .unavailable = result {
-                self?.feedbackNotice = "The Caps Lock indicator is unavailable on this keyboard."
+        let counts = answer.capsLockPulses
+        guard !counts.isEmpty else {
+            pulseStatus = "No Caps Lock signal. Check the answer labels."
+            return
+        }
+        canRetrySignal = false
+        pulseStatus = "Signaling with Caps Lock…"
+        playPulses(counts) { [weak self] result in
+            guard let self, self.answer == answer else { return }
+            self.canRetrySignal = result != .verified
+            self.pulseStatus = switch result {
+            case .verified:
+                "Caps Lock pulses verified · " + counts.map(String.init).joined(separator: ", ")
+            case .interrupted:
+                "Caps Lock signal interrupted."
+            case .unavailable:
+                "Couldn’t verify the Caps Lock signal."
             }
         }
     }
@@ -393,6 +457,9 @@ final class WorkspaceModel {
             phase = .idle
             return
         }
+        let resumeReview = phase == .analyzing && captureDraft != nil
+        let restore = cancelJob
+        cancelJob = nil
         let wasBusy = phase.busy
         jobID = nil
         currentJob?.cancel()
@@ -402,6 +469,9 @@ final class WorkspaceModel {
         if wasBusy {
             phase = .idle
             error = nil
+            if resumeReview { editCapture() }
+            else if let restore { restore() }
+            if phase == .idle { clearWorkspace() }
         }
     }
 
@@ -409,6 +479,8 @@ final class WorkspaceModel {
         stopDropdownTest()
         cancel()
         hotKeys.stop()
+        for observer in recoveryObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        recoveryObservers.removeAll()
         if let activationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
         }
@@ -423,7 +495,12 @@ final class WorkspaceModel {
     }
 
     func showLastAnswer() {
-        if let lastAnswer { onShowLastAnswer?(lastAnswer) }
+        if let lastAnswer { onShowAnswer?(lastAnswer) }
+    }
+
+    func deleteHistoryEntry(_ entry: HistoryEntry) {
+        history.removeAll { $0.id == entry.id }
+        historyStore.save(history)
     }
 
     func clearHistory() {
@@ -446,8 +523,7 @@ final class WorkspaceModel {
 
     func copy(_ answer: Answer) {
         guard !answer.clipboardText.isEmpty else { return }
-        feedback.clipboard.copy(answer.clipboardText)
-        copiedAnswer = answer
+        copiedAnswer = feedback.clipboard.copy(answer.clipboardText) ? answer : nil
     }
 
     func restoreClipboard() {
@@ -457,8 +533,18 @@ final class WorkspaceModel {
 
     func editCapture() {
         guard let draft = captureDraft, !phase.busy else { return }
+        lastModelAnswer = nil
+        error = nil
+        beginReview(draft)
+    }
+
+    private func beginReview(_ draft: CaptureDraft) {
+        captureDraft = draft
         reviewText = draft.input.text
+        reviewHint = draft.input.hint
         reviewIncludesImage = draft.sendsImage && draft.includeImage
+        reviewIncludesContext = !draft.input.screenContext.isEmpty
+        reviewIncludesChoices = !draft.input.choices.isEmpty
         phase = .reviewing
         onReview?()
     }
@@ -468,12 +554,23 @@ final class WorkspaceModel {
         let image = currentImage
         let text = reviewText
         let includeImage = reviewIncludesImage
-        capture(.region, replacing: draft, onCancellation: { [weak self] in
+        let instructions = reviewHint
+        let includeContext = reviewIncludesContext
+        let includeChoices = reviewIncludesChoices
+        let notice = feedbackNotice
+        var replacement = draft
+        replacement.includeImage = includeImage
+        capture(.region, replacing: replacement, onCancellation: { [weak self] in
             guard let self else { return }
             captureDraft = draft
             currentImage = image
             reviewText = text
             reviewIncludesImage = includeImage
+            reviewHint = instructions
+            reviewIncludesContext = includeContext
+            reviewIncludesChoices = includeChoices
+            recognizedText = draft.input.text
+            feedbackNotice = notice
             phase = .reviewing
             onReview?()
         })
@@ -484,38 +581,42 @@ final class WorkspaceModel {
         let pixels = CGRect(x: fractions.minX * CGFloat(image.width), y: fractions.minY * CGFloat(image.height),
                             width: fractions.width * CGFloat(image.width), height: fractions.height * CGFloat(image.height))
         guard let cropped = image.cropping(to: pixels.integral), cropped.width >= 12, cropped.height >= 12 else { return }
+        let notice = feedbackNotice
+        feedbackNotice = nil
         phase = .reading
-        runJob(revealFailure: false) { [self] id in
-            let prepared = try await prepare(image: cropped, endpoint: draft.endpoint, choices: draft.input.choices,
-                                             pointer: !draft.input.choices.isEmpty, hint: draft.input.hint)
+        runJob(revealFailure: false, onCancellation: { [weak self] in
+            self?.currentImage = image
+            self?.feedbackNotice = notice
+            self?.phase = .reviewing
+        }) { [self] id in
+            // Cropping changes the evidence boundary. Drop all context from the original screen.
+            let prepared = try await prepare(image: cropped, endpoint: draft.endpoint, hint: reviewHint)
             try Task.checkCancellation()
             guard jobID == id else { return }
             let input = prepared.input
-            captureDraft = CaptureDraft(input: input, endpoint: draft.endpoint, deep: draft.deep, source: draft.source,
-                                        mayBeClipped: false, includeImage: draft.includeImage)
             recognizedText = input.text
-            reviewText = input.text
-            reviewIncludesImage = reviewIncludesImage && input.image != nil
-            phase = .reviewing
+            beginReview(CaptureDraft(input: input, endpoint: draft.endpoint, deep: draft.deep, source: draft.source,
+                                     mayBeClipped: false, includeImage: reviewIncludesImage))
         }
     }
 
     var reviewedQuestion: Question? {
         guard let draft = captureDraft else { return nil }
-        return Question(text: reviewText, image: reviewIncludesImage ? draft.input.image : nil,
-                        choices: draft.input.choices, hint: draft.input.hint, pointerContext: draft.input.pointerContext)
+        return draft.reviewed(text: reviewText, hint: reviewHint, image: reviewIncludesImage,
+                              choices: reviewIncludesChoices, context: reviewIncludesContext)
     }
 
     var reviewHasQuestion: Bool {
-        guard let draft = captureDraft, let input = reviewedQuestion else { return false }
-        return draft.hasQuestion(input)
+        guard let draft = captureDraft else { return false }
+        return (reviewIncludesImage && draft.sendsImage) ||
+            (reviewIncludesContext && !draft.input.screenContext.isEmpty) || !reviewText.allSatisfy(\.isWhitespace)
     }
 
     func answerReviewedCapture() {
         guard phase == .reviewing, let draft = captureDraft, let input = reviewedQuestion,
               draft.hasQuestion(input) else { return }
         let source = Question(text: input.text, image: draft.input.image, choices: input.choices, hint: input.hint,
-                              pointerContext: input.pointerContext)
+                              pointerContext: input.pointerContext, screenContext: input.screenContext)
         captureDraft = CaptureDraft(input: source, endpoint: draft.endpoint, deep: draft.deep, source: draft.source,
                                     mayBeClipped: false, includeImage: reviewIncludesImage)
         phase = .analyzing
@@ -527,10 +628,10 @@ final class WorkspaceModel {
     }
 
     private func submit(initial: Phase, reveal: Bool, revealFailure: Bool = true, source: CaptureSource? = nil,
-                        replacing previous: CaptureDraft? = nil,
+                        replacing previous: CaptureDraft? = nil, forceReview: Bool = false,
                         onCancellation: (() -> Void)? = nil,
                         operation: @escaping @MainActor (EndpointProfile?) async throws -> PreparedQuestion) {
-        guard !phase.busy else { return }
+        guard !phase.busy, phase != .reviewing || previous != nil else { return }
         clearWorkspace()
         feedback.stopPulse()
         phase = initial
@@ -544,16 +645,13 @@ final class WorkspaceModel {
             recognizedText = input.text
             if let source {
                 let draft = CaptureDraft(input: input, endpoint: endpoint, deep: deep, source: source,
-                                         mayBeClipped: prepared.mayBeClipped)
-                captureDraft = draft
-                if previous != nil || draft.requiresReview || preferences.reviewCaptures {
+                                         mayBeClipped: prepared.mayBeClipped, includeImage: previous?.includeImage ?? true)
+                if forceReview || prepared.needsTextReview || previous != nil || draft.requiresReview || preferences.reviewCaptures {
                     // This is a new capture, so the job still owns the transition to review.
-                    reviewText = draft.input.text
-                    reviewIncludesImage = draft.sendsImage
-                    phase = .reviewing
-                    onReview?()
+                    beginReview(draft)
                     return
                 }
+                captureDraft = draft
             }
             phase = .analyzing
             if reveal { onReveal?() }
@@ -565,12 +663,18 @@ final class WorkspaceModel {
                         operation: @escaping @MainActor (UUID) async throws -> Void) {
         let id = UUID()
         jobID = id
+        cancelJob = onCancellation
         currentJob = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.jobID == id { self.currentJob = nil; self.jobID = nil }
+                if self.jobID == id {
+                    self.currentJob = nil
+                    self.jobID = nil
+                    self.cancelJob = nil
+                }
             }
             do {
+                try Task.checkCancellation()
                 try await operation(id)
             } catch is CancellationError {
                 if self.jobID == id {
@@ -579,6 +683,13 @@ final class WorkspaceModel {
                 }
             } catch {
                 guard self.jobID == id else { return }
+                if self.phase != .analyzing {
+                    onCancellation?()
+                    if self.phase == .reviewing {
+                        self.feedbackNotice = error.localizedDescription
+                        return
+                    }
+                }
                 self.fail(error)
                 if revealFailure { self.onReveal?() }
             }
@@ -602,14 +713,13 @@ final class WorkspaceModel {
         handleAnswer(result, input: input)
     }
 
-    private func modelForQuestion() async throws -> LocalModel {
-        if let selectedModel { return selectedModel }
+    private func modelForQuestion(deep: Bool) async throws -> LocalModel {
+        if let selectedModel = localModel(deep: deep) { return selectedModel }
         let available = try await ollama.models()
+        try Task.checkCancellation()
         models = available
         guard !models.isEmpty else { throw InferenceError.noLocalModels }
-        guard let selectedModel else {
-            throw InferenceError.server("The selected model is unavailable. Choose an installed model in Settings.")
-        }
+        guard let selectedModel = localModel(deep: deep) else { throw InferenceError.modelUnavailable }
         connectionError = nil
         return selectedModel
     }
@@ -619,20 +729,34 @@ final class WorkspaceModel {
             let key = endpoint.auth == .none ? nil : try EndpointKeys.read(for: endpoint)
             return try await endpointClient.answer(input, profile: endpoint, key: key, deep: deep)
         }
-        let model = try await modelForQuestion()
-        let key = AnswerKey(text: input.text, image: input.image.map { SHA256.hash(data: $0) },
+        let model = try await modelForQuestion(deep: deep)
+        var digest: SHA256Digest?
+        if let image = input.image {
+            digest = await Self.background { SHA256.hash(data: image) }
+            try Task.checkCancellation()
+        }
+        let key = AnswerKey(text: input.text, image: digest, screenContext: input.screenContext,
                             choices: input.choices, hint: input.hint, pointer: input.pointerContext,
                             model: model.name, deep: deep)
         if let cached = lastModelAnswer, cached.key == key { return cached.answer }
-        let result = try await ollama.answer(input, model: model, deep: deep)
+        let result: Answer
+        do {
+            result = try await ollama.answer(input, model: model, deep: deep)
+        } catch InferenceError.modelUnavailable {
+            try Task.checkCancellation()
+            models.removeAll { $0.name == model.name }
+            lastModelAnswer = nil
+            throw InferenceError.modelUnavailable
+        }
         try Task.checkCancellation()
-        if !result.incomplete { lastModelAnswer = (key, result) }
+        if !result.requiresReview { lastModelAnswer = (key, result) }
         return result
     }
 
     private func prepare(image: CGImage, endpoint: EndpointProfile?, choices: [String] = [],
-                         pointer: Bool = false, hint: String? = nil) async throws -> PreparedQuestion {
+                         pointer: Bool = false, hint: String? = nil, screen: CapturedScreen? = nil) async throws -> PreparedQuestion {
         try Task.checkCancellation()
+        async let context = Self.readScreenContext(screen)
         phase = .reading
         currentImage = image
         let ocr = preferences.ocr
@@ -642,11 +766,19 @@ final class WorkspaceModel {
         let hint = hint ?? self.hint
         let text: String
         var mayBeClipped = false
+        var needsTextReview = false
         if ocr {
             do {
                 let recognition = try await ImageReader.recognizeLayout(image)
                 try Task.checkCancellation()
                 text = recognition.text
+                if recognition.uncertainRows && choices.isEmpty {
+                    needsTextReview = true
+                    feedbackNotice = "An answer row may be missing. Check the image and correct the text before answering."
+                } else if recognition.usedFastRecognition {
+                    needsTextReview = true
+                    feedbackNotice = "Cap used quick text recognition. Check the text against the image before answering."
+                }
                 mayBeClipped = pointer && choices.isEmpty && (recognition.nearEdge || text.isEmpty)
             }
             catch is CancellationError { throw CancellationError() }
@@ -673,8 +805,18 @@ final class WorkspaceModel {
         } else {
             encodedImage = nil
         }
-        let input = Question(text: text, image: encodedImage, choices: choices, hint: hint, pointerContext: pointer)
-        return PreparedQuestion(input: input, mayBeClipped: mayBeClipped)
+        let elements = await context
+        try Task.checkCancellation()
+        let input = Question(text: text, image: encodedImage, choices: choices, hint: hint, pointerContext: pointer,
+                             screenContext: elements)
+        return PreparedQuestion(input: input, mayBeClipped: mayBeClipped, needsTextReview: needsTextReview)
+    }
+
+    private nonisolated static func readScreenContext(_ capture: CapturedScreen?) async -> String {
+        guard let capture, let pid = capture.processID, let window = capture.windowFrame else { return "" }
+        return await background {
+            ScreenContextReader.read(processID: pid, windowFrame: window, bounds: capture.bounds, anchor: capture.anchor)
+        }
     }
 
     private nonisolated static func readDropdownOptions(processID: pid_t?) async -> [String] {
@@ -692,12 +834,17 @@ final class WorkspaceModel {
         captureDraft = nil
         reviewText = ""
         reviewIncludesImage = false
+        reviewHint = ""
+        reviewIncludesContext = false
+        reviewIncludesChoices = false
         isSampleAnswer = false
         currentImage = nil
         answer = nil
         error = nil
         needsCapturePermission = false
         feedbackNotice = nil
+        pulseStatus = nil
+        canRetrySignal = false
     }
 
     private func fail(_ error: Error) {
@@ -719,8 +866,7 @@ final class WorkspaceModel {
             return
         }
         if preferences.autoCopy, let text = result.automaticClipboardText {
-            feedback.clipboard.copy(text)
-            copiedAnswer = result
+            copiedAnswer = feedback.clipboard.copy(text) ? result : nil
         }
         if preferences.sound { feedback.playSound() }
         if preferences.notifications {
@@ -741,7 +887,7 @@ enum CaptureSource: Equatable {
 
 enum DropdownTestState {
     case idle
-    case waiting(Date)
+    case waiting(Date, String?)
     case finished(String, options: [String])
     case failed(String)
 }
@@ -762,19 +908,26 @@ struct CaptureDraft {
     var requiresReview: Bool { mayBeClipped || requiresRemoteApproval || !hasQuestion(input) }
     var sendsImage: Bool { input.image != nil && endpoint?.acceptsImages != false }
 
+    func reviewed(text: String, hint: String, image: Bool, choices: Bool, context: Bool) -> Question {
+        Question(text: text, image: image && sendsImage ? input.image : nil, choices: choices ? input.choices : [],
+                 hint: hint, pointerContext: input.pointerContext, screenContext: context ? input.screenContext : "")
+    }
+
     func hasQuestion(_ question: Question) -> Bool {
-        !question.text.isEmpty || (sendsImage && question.image != nil)
+        !question.text.isEmpty || !question.screenContext.isEmpty || (sendsImage && question.image != nil)
     }
 }
 
 private struct PreparedQuestion {
     let input: Question
     let mayBeClipped: Bool
+    var needsTextReview = false
 }
 
 private struct AnswerKey: Equatable {
     let text: String
     let image: SHA256Digest?
+    let screenContext: String
     let choices: [String]
     let hint: String
     let pointer: Bool

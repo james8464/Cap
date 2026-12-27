@@ -3,6 +3,18 @@ import XCTest
 @testable import CapCore
 
 final class EndpointTests: XCTestCase {
+    func testOnlyLocalOllamaChatRequestsJSONMode() throws {
+        for (base, enabled) in [("http://127.0.0.1:11434", true), ("http://localhost:11434", true),
+                                ("http://localhost:8080", false), ("https://example.com:11434", false)] {
+            var profile = sample(.chat)
+            profile.address = base + "/v1/chat/completions"
+            let request = try EndpointClient.makeRequest(Question(text: "Question?"), profile: profile, key: nil, deep: false)
+            let body = try json(request)
+            XCTAssertEqual(body["response_format"] as? [String: String], enabled ? ["type": "json_object"] : nil)
+            XCTAssertEqual(body["temperature"] as? Int, enabled ? 0 : nil)
+        }
+    }
+
     func testChatUsesBearerAndCanOmitImage() throws {
         var profile = sample(.chat, auth: .bearer)
         profile.address = "https://api.openai.com/v1/chat/completions"
@@ -136,6 +148,23 @@ final class EndpointTests: XCTestCase {
             throw XCTSkip("Set CAP_OPENCODE_API_KEY to run OpenCode connection tests.")
         }
         return key
+    }
+
+    func testInterruptedRepliesNeverTriggerDelivery() throws {
+        let text = #"{"answer":"42","question_type":"open_ended","confidence":1}"#
+        let replies: [(EndpointAPI, [String: Any])] = [
+            (.chat, ["choices": [["message": ["content": text], "finish_reason": "content_filter"]]]),
+            (.responses, ["output": [["type": "message", "content": [["type": "output_text", "text": text]]]],
+                          "status": "failed"]),
+            (.messages, ["content": [["type": "text", "text": text]], "stop_reason": "pause_turn"]),
+            (.gemini, ["candidates": [["content": ["parts": [["text": text]]], "finishReason": "SAFETY"]]])
+        ]
+        for (api, reply) in replies {
+            let answer = try EndpointClient.decode(JSONSerialization.data(withJSONObject: reply), profile: sample(api))
+            XCTAssertTrue(answer.requiresReview)
+            XCTAssertNil(answer.automaticClipboardText)
+            XCTAssertTrue(answer.capsLockPulses.isEmpty)
+        }
     }
 
     func testEachProtocolDecodesAnswerAndTruncation() throws {

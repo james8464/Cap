@@ -2,6 +2,16 @@ import XCTest
 @testable import CapCore
 
 final class ExactCountingTests: XCTestCase {
+    func testLargeTightlySpacedSelection() throws {
+        // Only 1, 6, ..., 496 fits. Its sum is 24,850.
+        for residue in [0, 50] {
+            let problem = CountProblem(upperBound: 496, count: 100, minimumGap: 5, modulus: 100, residue: residue)
+            XCTAssertEqual(try problem.solve(), residue == 50 ? 1 : 0)
+        }
+        let impossible = CountProblem(upperBound: 495, count: 100, minimumGap: 5, modulus: 100, residue: 0)
+        XCTAssertEqual(try impossible.solve(), 0)
+    }
+
     func testBenchmarkCount() throws {
         let problem = CountProblem(upperBound: 36, count: 11, minimumGap: 2, modulus: 7, residue: 0)
         XCTAssertEqual(try problem.solve(), 1_103_735)

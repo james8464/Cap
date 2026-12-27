@@ -3,13 +3,14 @@ set -euo pipefail
 
 usage() {
   cat <<'HELP'
-Usage: script/release.sh [--candidate]
+Usage: script/release.sh [--candidate|--preflight]
 
 With no flag, sign with Developer ID, notarize, staple, and assess the archive.
 Set CAP_NOTARY_PROFILE to an existing notarytool Keychain profile.
 Set CAP_SIGNING_IDENTITY to select a Developer ID Application certificate if needed.
 Set CAP_VERSION and CAP_BUILD to override the bundle’s version and build number.
 
+--preflight    Check public signing prerequisites without uploading anything.
 --candidate    Build a hardened, ad-hoc-signed ZIP for local QA.
 HELP
 }
@@ -17,6 +18,7 @@ HELP
 case "${1:-}" in
   '') channel=release ;;
   --candidate) channel=release-candidate ;;
+  --preflight) channel=preflight ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -38,7 +40,7 @@ die() {
 [[ "$build" =~ ^[1-9][0-9]*$ ]] || die 'CAP_BUILD must be a positive integer.'
 
 name="Cap-$version-$build"
-if [[ "$channel" == release ]]; then
+if [[ "$channel" != release-candidate ]]; then
   identities="$(/usr/bin/security find-identity -v -p codesigning)"
   identity="$(printf '%s\n' "$identities" | awk -v requested="${CAP_SIGNING_IDENTITY:-}" '
     /"Developer ID Application:/ {
@@ -54,6 +56,12 @@ if [[ "$channel" == release ]]; then
   ')"
   [[ -n "$identity" ]] || die 'Public packaging requires exactly one matching, valid Developer ID Application signing identity.'
   [[ -n "${CAP_NOTARY_PROFILE:-}" ]] || die 'Set CAP_NOTARY_PROFILE to an existing notarytool Keychain profile.'
+  if [[ "$channel" == preflight ]]; then
+    xcrun --find notarytool >/dev/null
+    xcrun --find stapler >/dev/null
+    printf 'Developer ID identity and notarization tools found. Profile name set, authentication untested.\n'
+    exit 0
+  fi
   signing=(--sign "$identity" --timestamp)
 else
   name="$name-UNNOTARIZED"
@@ -78,6 +86,9 @@ staging="$(mktemp -d "$output/.staging.XXXXXX")"
 
 cd "$root"
 build_flags=(--configuration release --arch arm64 --arch x86_64)
+if [[ "${CAP_RESTRICTED_BUILD:-0}" == 1 ]]; then
+  build_flags+=(--disable-sandbox -j 3)
+fi
 swift build "${build_flags[@]}" --product Cap
 binary="$(swift build "${build_flags[@]}" --show-bin-path)/Cap"
 bundle="$staging/Cap.app"
@@ -136,7 +147,7 @@ if [[ "$channel" == release ]]; then
   cp "$receipt" "$package/notarization.json"
 fi
 
-(cd "$package" && /usr/bin/shasum -a 256 "$name.zip" > SHA256SUMS)
+(cd "$package" && /usr/bin/shasum -a 256 "$name.zip" > SHA256SUMS && /usr/bin/shasum -a 256 -c SHA256SUMS)
 [[ ! -e "$destination" && ! -L "$destination" ]] || die "An artifact already exists at $destination."
 mv "$package" "$destination"
 printf '%s\n' "$destination/$name.zip"

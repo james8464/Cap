@@ -22,11 +22,27 @@ Cap needs macOS 14 or later. Move the app to Applications before granting permis
 
 ## Captures and answers
 
-The pointer shortcut takes up to 960 × 640 points around the pointer. If the question looks cut off, use **Select a Larger Area**. In the review window you can crop the image, correct the recognized text, or send the text alone. Cap asks before sending every capture to a remote endpoint. To review local captures too, turn on **Review local captures before answering** in **Settings → Capture & Privacy**.
+To capture a specific Safari window even when another app has focus, use **More Capture Options → Choose a Window** in the menu bar or **Capture → Choose a Window** in Cap. Select a window by title and review its preview before answering. This action always opens review, even for local models.
 
-Cap can show the answer in the menu bar, copy written answers, or blink the Caps Lock light for a choice. A is one blink, B is two, and so on. To check your keyboard, open **Settings → Answers → Caps Lock Timing → Blink Twice**. To undo an automatic copy, choose **Restore Previous Clipboard** while the Cap answer is still on the clipboard.
+The pointer shortcut takes up to 960 × 640 points around the pointer. For an area capture, hold Shift while dragging for a square or hold Space to move your selection. Press Escape or right-click to cancel. The live size shows pixels. Cap uses the display’s scale up to 5,120 pixels on the long side and about 14.7 megapixels total. If the question looks cut off, use **Select a Larger Area**. In the review window you can crop the image, correct the recognized text, or send the text alone. Cap asks before sending every capture to a remote endpoint. To review local captures too, turn on **Review local captures before answering** in **Settings → Capture & Privacy**.
+
+### Read app details
+
+For questions about an interface, turn on **Settings → Capture & Privacy → Read app details** and allow Accessibility. Cap can then read labels, buttons, checkboxes, and selection states alongside the screenshot and Apple Vision text. Point at the window you want, or center the selected area on it. This also works for a window or display capture when Cap can verify the window under the center. App support varies. If Cap can’t verify the window, it continues with your other enabled sources.
+
+Turn on **Review local captures before answering** to see these details before local analysis. Use the review controls to exclude app details, dropdown choices, or the image, and edit the text or instructions. Crop removes both app details and choices and reads the new image. Zoom lets you check small text at actual size. Press Command–Return to submit.
+
+### Work with answers
+
+Cap can show the answer in the menu bar, copy written answers, or blink the Caps Lock light for a choice. A is one blink, B is two, and so on. For unlabeled choices, count rows from the top. Open the full answer to see the pulse count confirmed by macOS or whether the signal was interrupted. This checks Caps Lock state changes, so you still need to look at the keyboard to confirm the light is visible. If the signal fails or is interrupted, choose **Retry Caps Lock Signal** to repeat it without asking the model again. To check your keyboard, open **Settings → Answers → Caps Lock Timing → Blink Twice**. To undo an automatic copy, choose **Restore Previous Clipboard** while the Cap answer is still on the clipboard.
 
 Open the full answer to see the explanation, figure readings, and any assumptions the model reported. **Review needed** means Cap held back automatic delivery. **Edit Capture & Retry** brings the source back so you can correct it before trying again. Open dropdown choices are available if you enable the reader and give Cap Accessibility access.
+
+In **Settings → Models**, Automatic prefers vision models. With Deep analysis off, it chooses the smallest one. With Deep analysis on, it prefers the largest one whose file size fits within a third of physical memory, falling back to the smallest. File size is an estimate of memory use. A manual selection takes precedence.
+
+If an answer takes too long, cancel to return to the capture with your edits intact. If accurate text recognition takes too long to start, Cap tries quick recognition and opens review so you can check the result. Cap checks gaps between numeric options and reads a suspected missing row again. If it cannot verify that row, check the review preview before answering.
+
+The workspace shows the destination for each question. In the results window, expand **Source** to check the input. Use Command–E to edit and Shift–Command–C to copy the answer with its explanation. Turn on **Settings → History** to search up to 50 saved answers by question, answer, or model. The menu beside each entry lets you open, copy, or delete it.
 
 **Deep analysis** gives supported models more room to work. When Cap can solve a counting problem exactly, the answer shows the recurrence and the values it used.
 
@@ -46,7 +62,7 @@ You’ll need Xcode. Run this from the project folder.
 ./script/build_and_run.sh --verify
 ```
 
-The script builds and opens the locally signed `dist/Cap.app`. Use `--build-only` to skip launching or `--logs` to see runtime messages. See the [release runbook](RELEASE.md) for universal builds and notarization. The editable icon lives in `Assets/Cap.icon`.
+The script builds and opens the locally signed `dist/Cap.app`. For an optimized local build, run `CAP_CONFIGURATION=release ./script/build_and_run.sh --verify`. Use `--build-only` to skip launching or `--logs` to see runtime messages. See the [release runbook](RELEASE.md) for universal builds and notarization. The editable icon lives in `Assets/Cap.icon`.
 
 If you have an Apple Development signing identity, set `CAP_DEVELOPMENT_SIGN_IDENTITY` to its name or fingerprint when you build. Reuse that identity for later builds so macOS can recognize the app across updates.
 
@@ -59,4 +75,12 @@ CAP_LIVE_TEST=1 swift test
 
 The first command runs the local test suite. The second also tries both Ollama APIs on this Mac. Set `CAP_LIVE_VISION_MODEL` to an installed vision model to try the generated image probe. The OpenCode test uses synthetic questions and runs when `CAP_OPENCODE_API_KEY` is supplied to the test process.
 
+Run `CAP_LIVE_SCREEN_TEST=1 swift test --filter ScreenContextTests` from a Mac with Screen Recording and Accessibility permissions for the test runner. This opens a short-lived test window and checks window capture, text, a selected checkbox, and exclusion of editable fields. It makes no model requests.
+
 The included screenshot benchmark asks a counting question with an independently checked answer of **1,103,735**. The calculator tests also compare smaller cases against exhaustive enumeration.
+
+### Safari quiz check
+
+Open the offline practice page with `open -a Safari Tests/CapAppTests/Fixtures/practice-quiz.html`. Press Control–Option–S and drag around the question, all four rows and the Check answer button. The answer is **9**, which is **B** in row order. With signaling enabled, expect two blinks and no automatic copy. Select 9 in Safari and click **Check answer** to verify. If Cap cannot match a choice, open the full answer to review the option labels.
+
+For a dropdown check, open `Tests/CapAppTests/Fixtures/practice-dropdown.html` in Safari. In Cap’s **Capture & Privacy** settings, enable **Read open dropdown choices**. Use the arrow beside **Test Dropdown Reader** to choose Safari for this test, then open the dropdown and leave it open until the countdown ends. Clicking the main button checks the foreground app instead. The test target does not change capture shortcuts. Cap should read Paris, Tokyo, Cairo and Lisbon in that order, skipping the disabled placeholder. With the menu open, Control–Option–C should return **Tokyo** and signal twice.

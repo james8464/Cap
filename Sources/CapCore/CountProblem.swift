@@ -22,44 +22,39 @@ public struct CountProblem: Codable, Equatable, Sendable {
               (0..<modulus).contains(residue) else {
             throw CountError.invalidArguments
         }
-        let stride = (count + 1) * modulus
-        guard (upperBound + 1) * stride <= 3_000_000 else { throw CountError.tooLarge }
         if count == 0 { return residue == 0 ? 1 : 0 }
-        if upperBound == 0 || 1 + (count - 1) * minimumGap > upperBound { return 0 }
+        if 1 + (count - 1) * minimumGap > upperBound { return 0 }
 
-        let cellCount = (upperBound + 1) * stride
-        var table = [UInt64](repeating: 0, count: cellCount)
-        var overflowBits = [UInt64](repeating: 0, count: (cellCount + 63) / 64)
-
-        func overflowed(_ index: Int) -> Bool {
-            overflowBits[index / 64] & (UInt64(1) << (index % 64)) != 0
-        }
-
+        // Only rows i−1 and i−gap are read. Keep those rows and one for the result.
+        // A nil cell propagates overflow only to counts that depend on it.
+        let stride = (count + 1) * modulus
+        let rows = min(upperBound, minimumGap) + 1
+        var table = [UInt64?](repeating: 0, count: rows * stride)
         table[0] = 1
         for i in 1...upperBound {
             try Task.checkCancellation()
-            let current = i * stride
-            let skip = (i - 1) * stride
-            let take = max(0, i - minimumGap) * stride
+            let current = (i % rows) * stride
+            let skip = ((i - 1) % rows) * stride
+            let take = (max(0, i - minimumGap) % rows) * stride
             table[current] = 1
+            let shift = i % modulus
             for k in 1...min(count, 1 + (i - 1) / minimumGap) {
                 for r in 0..<modulus {
-                    let priorResidue = (r - i % modulus + modulus) % modulus
-                    let previous = skip + k * modulus + r
-                    let selected = take + (k - 1) * modulus + priorResidue
+                    let priorResidue = (r - shift + modulus) % modulus
                     let destination = current + k * modulus + r
-                    let (value, overflow) = table[previous].addingReportingOverflow(table[selected])
-                    if overflow || overflowed(previous) || overflowed(selected) {
-                        overflowBits[destination / 64] |= UInt64(1) << (destination % 64)
-                    } else {
-                        table[destination] = value
+                    guard let a = table[skip + k * modulus + r],
+                          let b = table[take + (k - 1) * modulus + priorResidue] else {
+                        table[destination] = nil
+                        continue
                     }
+                    let (value, overflow) = a.addingReportingOverflow(b)
+                    table[destination] = overflow ? nil : value
                 }
             }
         }
-        let target = upperBound * stride + count * modulus + residue
-        guard !overflowed(target) else { throw CountError.overflow }
-        return table[target]
+        let target = (upperBound % rows) * stride + count * modulus + residue
+        guard let result = table[target] else { throw CountError.overflow }
+        return result
     }
 
     public static let recurrence = "D(i,k,r) = D(i−1,k,r) + D(max(0,i−gap),k−1,(r−i) mod m), with D(0,0,0) = 1 and other initial states zero."
@@ -84,13 +79,11 @@ public struct CountProblem: Codable, Equatable, Sendable {
 
 public enum CountError: LocalizedError {
     case invalidArguments
-    case tooLarge
     case overflow
 
     public var errorDescription: String? {
         switch self {
         case .invalidArguments: "The counting problem has invalid inputs or exceeds supported bounds."
-        case .tooLarge: "The counting problem exceeds the calculator’s memory limit."
         case .overflow: "The exact count exceeds 64-bit arithmetic."
         }
     }

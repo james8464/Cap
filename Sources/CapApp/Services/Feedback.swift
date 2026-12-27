@@ -14,7 +14,7 @@ final class AnswerFeedback {
         case interrupted
     }
 
-    let clipboard = ClipboardHistory(board: .general)
+    let clipboard = ClipboardHistory(board: NSPasteboard.general)
     private var pulseTask: Task<Void, Never>?
     private var connection: UInt32 = 0
     private var previousCapsLock = false
@@ -27,7 +27,7 @@ final class AnswerFeedback {
     init() {
         guard let state = UserDefaults.standard.object(forKey: restoreKey) as? Bool else { return }
         let keyboard = cap_open_keyboard()
-        if cap_write_caps_lock(keyboard, state) { UserDefaults.standard.removeObject(forKey: restoreKey) }
+        if Self.restore(keyboard, to: state) { UserDefaults.standard.removeObject(forKey: restoreKey) }
         cap_close_keyboard(keyboard)
     }
 
@@ -120,18 +120,39 @@ final class AnswerFeedback {
 
     private func transition(to state: Bool, duration: Duration) async throws -> Bool {
         try Task.checkCancellation()
-        let clock = ContinuousClock()
-        let start = clock.now
         guard cap_write_caps_lock(connection, state) else { return false }
-        let confirmation = start.advanced(by: .milliseconds(125))
-        repeat {
-            var current = !state
-            if cap_read_caps_lock(connection, &current), current == state {
-                try await clock.sleep(until: start.advanced(by: duration))
-                return true
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        } while clock.now < confirmation
+        let confirmed = try await Self.waitForState(state) {
+            var current = false
+            return cap_read_caps_lock(self.connection, &current) ? current : nil
+        }
+        guard confirmed else { return false }
+        // Start the visible dwell after confirmation, even if the main loop was delayed.
+        try await Task.sleep(for: duration)
+        return true
+    }
+
+    static func waitForState(_ state: Bool, timeout: Duration = .milliseconds(400),
+                             read: () -> Bool?) async throws -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while true {
+            try Task.checkCancellation()
+            // Always sample after waking, including when scheduling took us past the deadline.
+            if read() == state { return true }
+            guard clock.now < deadline else { return false }
+            try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(10))))
+        }
+    }
+
+    // Cancellation and quit need to restore the state before releasing the connection.
+    // Retry reads only. Replaying a pulse train could change the apparent answer.
+    private static func restore(_ keyboard: UInt32, to state: Bool) -> Bool {
+        guard cap_write_caps_lock(keyboard, state) else { return false }
+        var current = !state
+        for attempt in 0...12 {
+            if attempt > 0 { Thread.sleep(forTimeInterval: 0.01) }
+            if cap_read_caps_lock(keyboard, &current), current == state { return true }
+        }
         return false
     }
 
@@ -139,33 +160,44 @@ final class AnswerFeedback {
         typingMonitors.forEach(NSEvent.removeMonitor)
         typingMonitors.removeAll()
         pulseTask = nil
-        var restored = true
+        var outcome = result
         if connection != 0 {
             var current = !previousCapsLock
             let alreadyRestored = cap_read_caps_lock(connection, &current) && current == previousCapsLock
-            if case .verified = result, alreadyRestored {
-                restored = true
+            // On interruption an in-flight write may still be pending despite an old read.
+            if (result == .verified && alreadyRestored) || Self.restore(connection, to: previousCapsLock) {
+                UserDefaults.standard.removeObject(forKey: restoreKey)
             } else {
-                restored = cap_write_caps_lock(connection, previousCapsLock)
+                outcome = .unavailable
             }
-            if restored { UserDefaults.standard.removeObject(forKey: restoreKey) }
             cap_close_keyboard(connection)
         }
         connection = 0
         let completion = onPulseEnd
         onPulseEnd = nil
-        completion?(restored ? result : .unavailable)
+        completion?(outcome)
     }
 }
 
 
 @MainActor
+protocol ClipboardBoard {
+    var changeCount: Int { get }
+    var pasteboardItems: [NSPasteboardItem]? { get }
+    func clearContents() -> Int
+    func setString(_ string: String, forType type: NSPasteboard.PasteboardType) -> Bool
+    func writeObjects(_ objects: [NSPasteboardWriting]) -> Bool
+}
+
+extension NSPasteboard: ClipboardBoard {}
+
+@MainActor
 final class ClipboardHistory {
-    private let board: NSPasteboard
+    private let board: any ClipboardBoard
     private var previousClipboard: [NSPasteboardItem] = []
     private var changeCount: Int?
 
-    init(board: NSPasteboard) {
+    init(board: any ClipboardBoard) {
         self.board = board
     }
 
@@ -174,7 +206,9 @@ final class ClipboardHistory {
         return board.changeCount == changeCount
     }
 
-    func copy(_ text: String) {
+    @discardableResult
+    func copy(_ text: String) -> Bool {
+        let originalCount = board.changeCount
         if !canRestoreClipboard {
             previousClipboard = (board.pasteboardItems ?? []).compactMap { source in
                 let duplicate = NSPasteboardItem()
@@ -184,15 +218,23 @@ final class ClipboardHistory {
                 return duplicate.types.isEmpty ? nil : duplicate
             }
         }
-        board.clearContents()
-        board.setString(text, forType: .string)
+        guard originalCount == board.changeCount else { return false }
+        let cleared = board.clearContents()
+        guard board.setString(text, forType: .string) else {
+            if board.changeCount == cleared && !previousClipboard.isEmpty {
+                _ = board.writeObjects(previousClipboard)
+            }
+            changeCount = nil
+            return false
+        }
         changeCount = board.changeCount
+        return true
     }
 
     func restoreClipboard() {
         guard canRestoreClipboard else { return }
-        board.clearContents()
-        if !previousClipboard.isEmpty { board.writeObjects(previousClipboard) }
+        _ = board.clearContents()
+        if !previousClipboard.isEmpty { _ = board.writeObjects(previousClipboard) }
         previousClipboard.removeAll()
         changeCount = nil
     }
