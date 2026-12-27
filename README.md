@@ -1,8 +1,24 @@
 # Cap
 
-Cap lives in your Mac’s menu bar. Point at a question and press Control–Option–C. If the question spans a graph or a big table, press Control–Option–S and drag around the whole thing. You can also type a question or open an image from the Cap menu.
+Cap reads questions from your Mac screen. Point at a question and press **Control–Option–C**. For a graph or table, press **Control–Option–S** and drag around the whole problem. Check the recognised text before asking for an answer.
 
-Cap is free and has no account. It uses Ollama on your Mac by default. Some counting problems can go straight to Cap’s built-in calculator.
+Cap uses Ollama locally by default. A built-in calculator can solve some counting problems without calling a model. You can also type a question or open an image from the menu bar. Cap is free and needs no account.
+
+## Try a question without a model
+
+Open **Settings → Guide → Calculator**. The first example is the same question as the screenshot below. Change 36 to 35 and watch the count update. If you’ve asked a model the same question, enter its final number under **Compare another answer**. Cap shows the difference and clears the comparison when you edit the question.
+
+**Check by hand** has just three valid pairs. **Extra condition** adds a rule the calculator can’t handle. Try removing “and contain 5” to see why it matters. All three use the [same calculator](Sources/CapCore/CountingPractice.swift) as typed questions. The practice box never calls a model, captures your screen or writes to history.
+
+## Try a screenshot locally
+
+![Counting problem about nonconsecutive subsets and divisibility by seven](Tests/CapAppTests/Fixtures/cap-benchmark-input.png)
+
+1. [Open this screenshot](Tests/CapAppTests/Fixtures/cap-benchmark-input.png) in Cap or use Control–Option–S to select the question. Check that the recognised text includes **11**, **36**, **no two consecutive** and **divisible by 7**.
+2. The built-in counter should return **1,103,735**. It counts subsets by tracking how many numbers remain and the sum modulo seven. [See the exact-answer and unsupported-constraint tests](Tests/CapCoreTests/ExactCountingTests.swift).
+3. To check the reasoning, select **Ollama on this Mac** and ask “Why does choosing the number 36 rule out 35?” Check that the explanation cites the consecutive-number restriction. The numerical answer above comes from the calculator. Model explanations vary.
+
+Use a local endpoint when reviewing private material. [What leaves the Mac](PRIVACY.md)
 
 ## First run
 
@@ -77,7 +93,7 @@ The first command runs the local test suite. The second also tries both Ollama A
 
 Run `CAP_LIVE_SCREEN_TEST=1 swift test --filter ScreenContextTests` from a Mac with Screen Recording and Accessibility permissions for the test runner. This opens a short-lived test window and checks window capture, text, a selected checkbox, and exclusion of editable fields. It makes no model requests.
 
-The included screenshot benchmark asks a counting question with an independently checked answer of **1,103,735**. The calculator tests also compare smaller cases against exhaustive enumeration.
+The included screenshot benchmark asks a counting question with an independently checked answer of **1,103,735**. The calculator tests also compare smaller cases against exhaustive enumeration. Run `swift test --filter CountingPracticeTests` for the [Guide examples, unsupported questions and number comparisons](Tests/CapCoreTests/CountingPracticeTests.swift).
 
 ### Safari quiz check
 

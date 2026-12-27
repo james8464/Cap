@@ -28,7 +28,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         let terms: String
         switch self {
         case .general: terms = "startup login shortcut keyboard setup permission sample"
-        case .guide: terms = "help example practice question"
+        case .guide: terms = "help example practice question calculator compare count"
         case .answers: terms = "clipboard copy paste notification sound caps lock blink light floating panel"
         case .capture: terms = "permission screen recording accessibility image quality screenshot OCR dropdown text app details context controls review"
         case .history: terms = "saved answers delete clear search"

@@ -5,44 +5,60 @@ struct CapGuideView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scenario = GuideScenario.multipleChoice
     @State private var showAnswer = false
+    @State private var calculator = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    Picker("Question type", selection: $scenario) {
-                        ForEach(GuideScenario.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .fixedSize()
-                    Spacer()
-                    Button(showAnswer ? "Reset Example" : "Show Example Answer") {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { showAnswer.toggle() }
-                    }
-                    .buttonStyle(.bordered)
+                Picker("Practice", selection: $calculator) {
+                    Text("Answer previews").tag(false)
+                    Text("Calculator").tag(true)
                 }
-                HStack(alignment: .top, spacing: 18) {
-                    questionCard
-                        .accessibilityElement(children: .contain)
-                        .accessibilityLabel("Example Question")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    outputPreview
-                        .accessibilityElement(children: .contain)
-                        .accessibilityLabel("Answer Preview")
-                        .frame(width: 210, alignment: .leading)
-                }
-                Divider()
-                VStack(alignment: .leading, spacing: 14) {
-                    step("Capture", scenario.instruction(shortcut: model.shortcut(for: .pointer).description))
-                    if showAnswer {
-                        step("Read the Answer", scenario.feedback(showLight: model.preferences.pulses,
-                                                               showMenuAnswer: model.preferences.menuBarAnswer))
-                        step("Use the Answer", scenario.nextAction)
-                    }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                if calculator {
+                    CalculatorPracticeView()
+                } else {
+                    previews
                 }
             }
             .workArea(maxWidth: 700)
         }
         .onChange(of: scenario) { _, _ in showAnswer = false }
+    }
+
+    @ViewBuilder private var previews: some View {
+        HStack {
+            Picker("Question type", selection: $scenario) {
+                ForEach(GuideScenario.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .fixedSize()
+            Spacer()
+            Button(showAnswer ? "Reset Example" : "Show Example Answer") {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { showAnswer.toggle() }
+            }
+            .buttonStyle(.bordered)
+        }
+        HStack(alignment: .top, spacing: 18) {
+            questionCard
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Example Question")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            outputPreview
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Answer Preview")
+                .frame(width: 210, alignment: .leading)
+        }
+        Divider()
+        VStack(alignment: .leading, spacing: 14) {
+            step("Capture", scenario.instruction(shortcut: model.shortcut(for: .pointer).description))
+            if showAnswer {
+                step("Read the Answer", scenario.feedback(showLight: model.preferences.pulses,
+                                                       showMenuAnswer: model.preferences.menuBarAnswer))
+                step("Use the Answer", scenario.nextAction)
+            }
+        }
     }
 
     private var questionCard: some View {
