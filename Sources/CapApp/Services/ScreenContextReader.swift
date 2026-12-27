@@ -16,7 +16,7 @@ enum ScreenContextReader {
         kAXPopUpButtonRole: "Pop-up button", kAXImageRole: "Image"
     ]
 
-    struct Item {
+    struct Item: Sendable {
         let role: String
         let frame: CGRect
         let label: String
@@ -32,8 +32,13 @@ enum ScreenContextReader {
     }
 
     static func read(processID: pid_t, windowFrame: CGRect, bounds: CGRect, anchor: CGPoint) -> String {
+        summary(items(processID: processID, windowFrame: windowFrame, bounds: bounds, anchor: anchor), in: bounds)
+    }
+
+    /// Returns verified, fully visible elements in global screen points (top-left origin).
+    static func items(processID: pid_t, windowFrame: CGRect, bounds: CGRect, anchor: CGPoint) -> [Item] {
         guard !Task.isCancelled, bounds.contains(anchor), windowFrame.contains(anchor),
-              processID != ProcessInfo.processInfo.processIdentifier, AXIsProcessTrusted() else { return "" }
+              processID != ProcessInfo.processInfo.processIdentifier, AXIsProcessTrusted() else { return [] }
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(600))
         func remaining() -> Bool { !Task.isCancelled && ContinuousClock.now < deadline }
 
@@ -44,26 +49,26 @@ enum ScreenContextReader {
                   let element, belongs(element, to: processID) else { return nil }
             return element
         }
-        guard let target = hit(anchor) else { return "" }
+        guard let target = hit(anchor) else { return [] }
         AXUIElementSetMessagingTimeout(target, messageTimeout)
         let window: AXUIElement
         if let owner = AXRead.element(target, kAXWindowAttribute) {
-            guard belongs(owner, to: processID) else { return "" }
+            guard belongs(owner, to: processID) else { return [] }
             window = owner
         } else {
-            guard AXRead.value(target, kAXRoleAttribute) as? String == kAXWindowRole else { return "" }
+            guard AXRead.value(target, kAXRoleAttribute) as? String == kAXWindowRole else { return [] }
             window = target
         }
         AXUIElementSetMessagingTimeout(window, messageTimeout)
         guard let fields = AXRead.values(window, names: geometry), let frame = rect(fields),
-              matches(frame, windowFrame) else { return "" }
+              matches(frame, windowFrame) else { return [] }
 
         // Visit the pointed group first. Do not follow parents beyond the verified window.
         var queue = [target]
         var pathFields = [window: fields]
         while let node = queue.last, node != window {
             guard remaining(), queue.count < 24, let parent = AXRead.element(node, kAXParentAttribute),
-                  belongs(parent, to: processID), !queue.contains(parent) else { return "" }
+                  belongs(parent, to: processID), !queue.contains(parent) else { return [] }
             AXUIElementSetMessagingTimeout(parent, messageTimeout)
             queue.append(parent)
         }
@@ -72,7 +77,7 @@ enum ScreenContextReader {
         for node in queue.dropLast() {
             guard remaining(), let info = AXRead.values(node, names: geometry),
                   let role = info[kAXRoleAttribute] as? String,
-                  isReadable(role, subrole: info[kAXSubroleAttribute] as? String) else { return "" }
+                  isReadable(role, subrole: info[kAXSubroleAttribute] as? String) else { return [] }
             pathFields[node] = info
         }
         var seen = Set<AXUIElement>()
@@ -99,7 +104,7 @@ enum ScreenContextReader {
                 items.append(item)
             }
         }
-        return Task.isCancelled ? "" : summary(items, in: scope)
+        return Task.isCancelled ? [] : items
     }
 
     static func isReadable(_ role: String, subrole: String?) -> Bool {
@@ -132,15 +137,34 @@ enum ScreenContextReader {
     }
 
     static func summary(_ items: [Item], in bounds: CGRect) -> String {
+        summaries(items, in: bounds, annotation: nil).plain
+    }
+
+    static func summaries(_ items: [Item], in bounds: CGRect,
+                          annotation: ((Item) -> String)?) -> (plain: String, annotated: String) {
         let ordered = items.sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
-        var result = ""
+        var remaining = 4096
+        var visible = [Item]()
+        var rows = [String]()
         for item in ordered where !item.frame.isEmpty && bounds.contains(item.frame) {
             let line = item.description
-            guard result.utf8.count + line.utf8.count < 4096 else { break }
-            if !result.isEmpty { result += "\n" }
-            result += line
+            let bytes = line.utf8.count + (rows.isEmpty ? 0 : 1)
+            guard bytes <= remaining else { break }
+            remaining -= bytes
+            visible.append(item)
+            rows.append(line)
         }
-        return result
+        let plain = rows.joined(separator: "\n")
+        guard let annotation else { return (plain, plain) }
+        // A line reference must never displace another control or its state.
+        for index in rows.indices {
+            let suffix = annotation(visible[index])
+            if !suffix.isEmpty, suffix.utf8.count <= remaining {
+                remaining -= suffix.utf8.count
+                rows[index] += suffix
+            }
+        }
+        return (plain, rows.joined(separator: "\n"))
     }
 
     static func matches(_ frame: CGRect, _ expected: CGRect) -> Bool {

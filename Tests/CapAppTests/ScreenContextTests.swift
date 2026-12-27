@@ -137,11 +137,28 @@ final class ScreenContextTests: XCTestCase {
         XCTAssertFalse(model.reviewHasQuestion)
         model.cancel()
         XCTAssertNil(model.currentImage)
+
+        // Same verified window, this time join Vision lines with the verified controls.
+        preferences.ocr = true
+        model.capture(.window, window: .init(title: "Cap Screen Test", target: target))
+        try await waitForReview(model)
+        let joined = try XCTUnwrap(model.reviewedQuestion)
+        XCTAssertNotNil(joined.layout)
+        XCTAssertTrue(joined.text.localizedCaseInsensitiveContains("square of three"), joined.text)
+        XCTAssertTrue(joined.screenContext.contains("line "), joined.screenContext)
+        XCTAssertFalse(joined.screenContext.contains("fixture"))
+        model.reviewText = "Replace the whole question."
+        XCTAssertNil(model.reviewedQuestion?.layout)
+        checkContent(try XCTUnwrap(model.reviewedQuestion?.screenContext))
+        model.reviewIncludesContext = false
+        XCTAssertEqual(model.reviewedQuestion?.screenContext, "")
+        model.cancel()
+        XCTAssertNil(model.reviewLayout)
     }
 
     @MainActor
     private func waitForReview(_ model: WorkspaceModel) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
         while model.phase.busy && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }

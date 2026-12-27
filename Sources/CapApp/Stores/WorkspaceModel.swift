@@ -33,6 +33,7 @@ final class WorkspaceModel {
     var recognizedText = ""
     var currentImage: CGImage?
     var reviewText = ""
+    var reviewLayout: TextLayout?
     var reviewIncludesImage = false
     var reviewHint = ""
     var reviewIncludesContext = true
@@ -313,7 +314,7 @@ final class WorkspaceModel {
                 logger.info("Dropdown capture found \(choices.count, privacy: .public) enabled options.")
             }
             return try await prepare(image: capture.image, endpoint: endpoint, choices: choices, pointer: mode == .pointer,
-                                     hint: instructions, screen: readContext ? capture : nil)
+                                     hint: instructions, screen: capture, readContext: readContext, deep: previous?.deep)
         }
     }
 
@@ -541,6 +542,7 @@ final class WorkspaceModel {
     private func beginReview(_ draft: CaptureDraft) {
         captureDraft = draft
         reviewText = draft.input.text
+        reviewLayout = draft.input.layout
         reviewHint = draft.input.hint
         reviewIncludesImage = draft.sendsImage && draft.includeImage
         reviewIncludesContext = !draft.input.screenContext.isEmpty
@@ -553,6 +555,7 @@ final class WorkspaceModel {
         guard phase == .reviewing, let draft = captureDraft, draft.source == .screen else { return }
         let image = currentImage
         let text = reviewText
+        let layout = reviewLayout
         let includeImage = reviewIncludesImage
         let instructions = reviewHint
         let includeContext = reviewIncludesContext
@@ -565,6 +568,7 @@ final class WorkspaceModel {
             captureDraft = draft
             currentImage = image
             reviewText = text
+            reviewLayout = layout
             reviewIncludesImage = includeImage
             reviewHint = instructions
             reviewIncludesContext = includeContext
@@ -590,7 +594,7 @@ final class WorkspaceModel {
             self?.phase = .reviewing
         }) { [self] id in
             // Cropping changes the evidence boundary. Drop all context from the original screen.
-            let prepared = try await prepare(image: cropped, endpoint: draft.endpoint, hint: reviewHint)
+            let prepared = try await prepare(image: cropped, endpoint: draft.endpoint, hint: reviewHint, deep: draft.deep)
             try Task.checkCancellation()
             guard jobID == id else { return }
             let input = prepared.input
@@ -603,7 +607,7 @@ final class WorkspaceModel {
     var reviewedQuestion: Question? {
         guard let draft = captureDraft else { return nil }
         return draft.reviewed(text: reviewText, hint: reviewHint, image: reviewIncludesImage,
-                              choices: reviewIncludesChoices, context: reviewIncludesContext)
+                              choices: reviewIncludesChoices, context: reviewIncludesContext, layout: reviewLayout)
     }
 
     var reviewHasQuestion: Bool {
@@ -616,9 +620,10 @@ final class WorkspaceModel {
         guard phase == .reviewing, let draft = captureDraft, let input = reviewedQuestion,
               draft.hasQuestion(input) else { return }
         let source = Question(text: input.text, image: draft.input.image, choices: input.choices, hint: input.hint,
-                              pointerContext: input.pointerContext, screenContext: input.screenContext)
+                              pointerContext: input.pointerContext, screenContext: input.screenContext, layout: input.layout)
         captureDraft = CaptureDraft(input: source, endpoint: draft.endpoint, deep: draft.deep, source: draft.source,
-                                    mayBeClipped: false, includeImage: reviewIncludesImage)
+                                    mayBeClipped: false, includeImage: reviewIncludesImage,
+                                    plainContext: reviewIncludesContext ? draft.plainContext : nil)
         phase = .analyzing
         error = nil
         answer = nil
@@ -645,7 +650,8 @@ final class WorkspaceModel {
             recognizedText = input.text
             if let source {
                 let draft = CaptureDraft(input: input, endpoint: endpoint, deep: deep, source: source,
-                                         mayBeClipped: prepared.mayBeClipped, includeImage: previous?.includeImage ?? true)
+                                         mayBeClipped: prepared.mayBeClipped, includeImage: previous?.includeImage ?? true,
+                                         plainContext: prepared.plainContext)
                 if forceReview || prepared.needsTextReview || previous != nil || draft.requiresReview || preferences.reviewCaptures {
                     // This is a new capture, so the job still owns the transition to review.
                     beginReview(draft)
@@ -737,7 +743,7 @@ final class WorkspaceModel {
         }
         let key = AnswerKey(text: input.text, image: digest, screenContext: input.screenContext,
                             choices: input.choices, hint: input.hint, pointer: input.pointerContext,
-                            model: model.name, deep: deep)
+                            model: model.name, deep: deep, layout: input.layout)
         if let cached = lastModelAnswer, cached.key == key { return cached.answer }
         let result: Answer
         do {
@@ -754,9 +760,11 @@ final class WorkspaceModel {
     }
 
     private func prepare(image: CGImage, endpoint: EndpointProfile?, choices: [String] = [],
-                         pointer: Bool = false, hint: String? = nil, screen: CapturedScreen? = nil) async throws -> PreparedQuestion {
+                         pointer: Bool = false, hint: String? = nil, screen: CapturedScreen? = nil,
+                         readContext: Bool = false, deep: Bool? = nil) async throws -> PreparedQuestion {
         try Task.checkCancellation()
-        async let context = Self.readScreenContext(screen)
+        async let context = Self.readScreenContext(readContext ? screen : nil)
+        let recognizeTables = deep ?? preferences.deep
         phase = .reading
         currentImage = image
         let ocr = preferences.ocr
@@ -764,14 +772,14 @@ final class WorkspaceModel {
         let imageSize = preferences.imageSize
         let quality = preferences.imageQuality.jpeg
         let hint = hint ?? self.hint
-        let text: String
+        let lines: [ScreenLine]
         var mayBeClipped = false
         var needsTextReview = false
         if ocr {
             do {
                 let recognition = try await ImageReader.recognizeLayout(image)
                 try Task.checkCancellation()
-                text = recognition.text
+                lines = recognition.lines
                 if recognition.uncertainRows && choices.isEmpty {
                     needsTextReview = true
                     feedbackNotice = "An answer row may be missing. Check the image and correct the text before answering."
@@ -779,7 +787,7 @@ final class WorkspaceModel {
                     needsTextReview = true
                     feedbackNotice = "Cap used quick text recognition. Check the text against the image before answering."
                 }
-                mayBeClipped = pointer && choices.isEmpty && (recognition.nearEdge || text.isEmpty)
+                mayBeClipped = pointer && choices.isEmpty && (recognition.nearEdge || lines.isEmpty)
             }
             catch is CancellationError { throw CancellationError() }
             catch {
@@ -787,35 +795,41 @@ final class WorkspaceModel {
                 feedbackNotice = includeImage
                     ? "Text recognition was unavailable. Cap will use the image."
                     : "Text recognition was unavailable. Check the source or enter the question."
-                text = ""
+                lines = []
                 mayBeClipped = pointer && choices.isEmpty
             }
         } else {
-            text = ""
+            lines = []
         }
-        let encodedImage: Data?
-        if includeImage {
-            encodedImage = try await Self.background {
-                try Task.checkCancellation()
-                let detail = text.range(of: #"\b(graph|chart|diagram|figure|axis|geometry|table)\b"#,
-                                        options: [.regularExpression, .caseInsensitive]) != nil
-                return try ImageReader.encode(image, longestEdge: detail ? max(imageSize, 2400) : imageSize,
-                                              quality: detail ? max(quality, 0.85) : quality)
-            }
-        } else {
-            encodedImage = nil
-        }
-        let elements = await context
+
+        let size = CGSize(width: image.width, height: image.height)
+        let bounds = screen?.bounds ?? CGRect(origin: .zero, size: size)
+        let anchor = pointer ? screen?.anchor : nil
+        let grid = ScreenEvidence.suggestsTable(lines)
+        async let tables = recognizeTables && grid ? DocumentReader.tables(in: image) : []
+        async let jpeg: Data? = includeImage ? Self.background {
+            let detail = grid || lines.map(\.text).joined(separator: "\n").range(
+                of: #"\b(graph|chart|diagram|figure|axis|geometry|table)\b"#,
+                options: [.regularExpression, .caseInsensitive]) != nil
+            return try ImageReader.encode(image, longestEdge: detail ? max(imageSize, 2400) : imageSize,
+                                          quality: detail ? max(quality, 0.85) : quality)
+        } : nil
+        let (items, nativeTables) = try await (context, tables)
         try Task.checkCancellation()
-        let input = Question(text: text, image: encodedImage, choices: choices, hint: hint, pointerContext: pointer,
-                             screenContext: elements)
-        return PreparedQuestion(input: input, mayBeClipped: mayBeClipped, needsTextReview: needsTextReview)
+        let evidence = await Self.background {
+            ScreenEvidence(lines: lines, tables: nativeTables, imageSize: size, items: items, bounds: bounds, pointer: anchor)
+        }
+        let input = try await Question(text: evidence.text, image: jpeg, choices: choices, hint: hint, pointerContext: pointer,
+                                       screenContext: evidence.appDetails, layout: evidence.layout)
+        try Task.checkCancellation()
+        return PreparedQuestion(input: input, mayBeClipped: mayBeClipped, needsTextReview: needsTextReview,
+                                plainContext: evidence.plainAppDetails)
     }
 
-    private nonisolated static func readScreenContext(_ capture: CapturedScreen?) async -> String {
-        guard let capture, let pid = capture.processID, let window = capture.windowFrame else { return "" }
+    private nonisolated static func readScreenContext(_ capture: CapturedScreen?) async -> [ScreenContextReader.Item] {
+        guard let capture, let pid = capture.processID, let window = capture.windowFrame else { return [] }
         return await background {
-            ScreenContextReader.read(processID: pid, windowFrame: window, bounds: capture.bounds, anchor: capture.anchor)
+            ScreenContextReader.items(processID: pid, windowFrame: window, bounds: capture.bounds, anchor: capture.anchor)
         }
     }
 
@@ -833,6 +847,7 @@ final class WorkspaceModel {
         recognizedText = ""
         captureDraft = nil
         reviewText = ""
+        reviewLayout = nil
         reviewIncludesImage = false
         reviewHint = ""
         reviewIncludesContext = false
@@ -899,6 +914,7 @@ struct CaptureDraft {
     let source: CaptureSource
     let mayBeClipped: Bool
     var includeImage = true
+    var plainContext: String? = nil
 
     var requiresRemoteApproval: Bool {
         guard let endpoint else { return false }
@@ -908,9 +924,18 @@ struct CaptureDraft {
     var requiresReview: Bool { mayBeClipped || requiresRemoteApproval || !hasQuestion(input) }
     var sendsImage: Bool { input.image != nil && endpoint?.acceptsImages != false }
 
-    func reviewed(text: String, hint: String, image: Bool, choices: Bool, context: Bool) -> Question {
+    func contextForReview(text: String, layout: TextLayout?) -> String {
+        layout != nil && text == input.text ? input.screenContext : plainContext ?? input.screenContext
+    }
+
+    func reviewed(text: String, hint: String, image: Bool, choices: Bool, context: Bool,
+                  layout: TextLayout? = nil) -> Question {
+        // An edit may reorder or remove any line. Invalidate every positional hint, even if the
+        // line count happens to match. Do not add the original OCR back to the outgoing question.
         Question(text: text, image: image && sendsImage ? input.image : nil, choices: choices ? input.choices : [],
-                 hint: hint, pointerContext: input.pointerContext, screenContext: context ? input.screenContext : "")
+                 hint: hint, pointerContext: input.pointerContext,
+                 screenContext: context ? contextForReview(text: text, layout: layout) : "",
+                 layout: text == input.text ? layout : nil)
     }
 
     func hasQuestion(_ question: Question) -> Bool {
@@ -922,6 +947,7 @@ private struct PreparedQuestion {
     let input: Question
     let mayBeClipped: Bool
     var needsTextReview = false
+    var plainContext: String? = nil
 }
 
 private struct AnswerKey: Equatable {
@@ -933,4 +959,5 @@ private struct AnswerKey: Equatable {
     let pointer: Bool
     let model: String
     let deep: Bool
+    let layout: TextLayout?
 }

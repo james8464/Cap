@@ -6,6 +6,7 @@ struct CaptureReviewView: View {
     let reselectCapture: () -> Void
 
     @State private var cropping = false
+    @State private var inspectingLayout = false
     @State private var choicesExpanded = false
     @State private var contextExpanded = false
 
@@ -102,6 +103,15 @@ struct CaptureReviewView: View {
                     Button("Revert") { model.reviewText = draft.input.text }
                         .buttonStyle(.link)
                         .help("Restore original text")
+                } else if let original = draft.input.layout, let image = model.currentImage {
+                    Button(layoutLabel) { inspectingLayout = true }
+                        .buttonStyle(.link)
+                        .help("Inspect reading order, tables and focus")
+                        .accessibilityIdentifier("capture.review.layout")
+                        .sheet(isPresented: $inspectingLayout) {
+                            LayoutInspector(image: image, text: draft.input.text, original: original,
+                                            selection: $model.reviewLayout)
+                        }
                 }
             }
             .padding(.horizontal, 18)
@@ -116,6 +126,13 @@ struct CaptureReviewView: View {
                 .padding(.horizontal, 18)
         }
         .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    private var layoutLabel: String {
+        guard let layout = model.reviewLayout else { return "Layout Off…" }
+        if let line = layout.focusLine { return "Focus · L\(line)…" }
+        if layout.regions.contains(where: \.isTable) { return "Tables…" }
+        return "Layout…"
     }
 
     @ViewBuilder private var destination: some View {
@@ -139,7 +156,7 @@ struct CaptureReviewView: View {
         if !draft.input.screenContext.isEmpty {
             Divider()
             DisclosureGroup(isExpanded: $contextExpanded) {
-                Text(draft.input.screenContext)
+                Text(draft.contextForReview(text: model.reviewText, layout: model.reviewLayout))
                     .font(.callout)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

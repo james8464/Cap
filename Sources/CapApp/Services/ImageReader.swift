@@ -6,7 +6,8 @@ import Vision
 
 struct ImageReader {
     struct Recognition: Sendable {
-        let text: String
+        let lines: [ScreenLine]
+        var text: String { lines.map(\.text).joined(separator: "\n") }
         let nearEdge: Bool
         let uncertainRows: Bool
         let usedFastRecognition: Bool
@@ -197,7 +198,7 @@ private final class RecognitionWork: @unchecked Sendable {
         }
         let inset = CGRect(x: 0.02, y: 0.02, width: 0.96, height: 0.96)
         return ImageReader.Recognition(
-            text: lines.map { $0.0 }.joined(separator: "\n"),
+            lines: lines.map { ScreenLine(text: $0.0, visionBox: $0.1) },
             nearEdge: lines.contains { !inset.contains($0.1) },
             uncertainRows: uncertain,
             usedFastRecognition: level == .fast

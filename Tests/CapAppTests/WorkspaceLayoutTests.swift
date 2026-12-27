@@ -39,7 +39,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         preferences.pulses = false
         preferences.autoCopy = false
         preferences.history = false
-        preferences.ocr = false
+        preferences.ocr = true
         preferences.reviewCaptures = true
         let model = WorkspaceModel(preferences: preferences)
         let view = WorkspaceView(model: model, showModels: {}, reselectCapture: {})
@@ -57,12 +57,26 @@ final class WorkspaceLayoutTests: XCTestCase {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "cap-benchmark-input", withExtension: "png",
                                                    subdirectory: "Fixtures"))
         model.useImage(url)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
         while model.phase.busy && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(model.phase.windowTitle, "Review Capture", model.error ?? "")
-        model.reviewText = "How many 11-element subsets of {1, 2, ..., 36} have no two consecutive integers and an element sum divisible by 7?"
+        let recognized = try XCTUnwrap(model.reviewedQuestion)
+        let layout = try XCTUnwrap(recognized.layout)
+        let image = try XCTUnwrap(model.currentImage)
+        model.reviewLayout = layout.focusing(on: 2)
+        let inspector = LayoutInspector(image: image, text: recognized.text, original: layout, selection: .constant(model.reviewLayout))
+        try render(inspector, "reading-order", 780, 480)
+        let gridImage = try DocumentReaderTests.makeGrid()
+        let cells = try await ImageReader.recognizeLayout(gridImage)
+        let table = ScreenEvidence(lines: cells.lines, tables: [], imageSize: CGSize(width: 1200, height: 900),
+                                   items: [], bounds: .zero, pointer: nil)
+        let tableLayout = try XCTUnwrap(table.layout)
+        XCTAssertTrue(tableLayout.regions.contains(where: \.isTable), table.text)
+        let grid = LayoutInspector(image: gridImage, text: table.text, original: tableLayout,
+                                   selection: .constant(tableLayout.focusing(on: 3)))
+        try render(grid, "table-layout", 640, 360, dark: true)
         try render(view, "review", 820, 500)
         try render(view, "review-compact", 560, 345, dark: true)
         let input = Question(text: model.reviewText, image: Data([1]), choices: ["One", "Two", "Three"],

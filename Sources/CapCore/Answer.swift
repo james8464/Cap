@@ -9,10 +9,13 @@ public struct Question: Sendable {
     public let hint: String
     public let pointerContext: Bool
     public let screenContext: String
+    public let layout: TextLayout?
 
     public init(text: String, image: Data? = nil, choices: [String] = [], hint: String = "",
-                pointerContext: Bool = false, screenContext: String = "") {
-        self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                pointerContext: Bool = false, screenContext: String = "", layout: TextLayout? = nil) {
+        // A leading or trailing tab can be an empty cell in the first or last row.
+        self.layout = layout
+        self.text = text.trimmingCharacters(in: layout == nil ? .whitespacesAndNewlines : .newlines)
         self.image = image
         self.choices = choices
         self.hint = hint
@@ -111,7 +114,7 @@ public struct Answer: Codable, Equatable, Sendable {
     }
 
     public static func exactCount(for question: Question) throws -> Answer? {
-        guard !question.pointerContext, question.screenContext.isEmpty, question.hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard !question.pointerContext, question.layout?.focusLine == nil, question.screenContext.isEmpty, question.hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               question.choices.isEmpty, let problem = CountProblem.parse(question.text) else { return nil }
         return try exactCount(problem, model: "Cap Calculator")
     }
@@ -158,6 +161,15 @@ public struct Answer: Codable, Equatable, Sendable {
               Self.pulseCount(summary, allowNumber: false) == nil else { return self }
         var lines = question.text.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
+        if let layout = question.layout, let focus = layout.focusLine,
+           let region = layout.regions.first(where: { $0.lines.contains(focus) }) {
+            // Never derive a choice position from a neighboring question or a table.
+            guard !region.isTable else { return self }
+            if lines.filter({ $0.hasSuffix("?") }).count > 1 {
+                guard region.lines.lowerBound > 0, region.lines.upperBound <= lines.count else { return self }
+                lines = Array(lines[(region.lines.lowerBound - 1)..<region.lines.upperBound])
+            }
+        }
         let actions = ["next", "submit", "check answer", "next question", "submit answer"]
         while let last = lines.last, actions.contains(last.lowercased()) { lines.removeLast() }
         func isRadio(_ line: String) -> Bool {
@@ -376,9 +388,13 @@ extension Question {
     }
 
     func inferenceContext(includesImage: Bool) -> String {
-        var context = pointerContext ? "Answer the question nearest the pointer if visible.\n\n" : ""
+        var context = pointerContext && layout?.focusLine == nil ? "Answer the question nearest the pointer if visible.\n\n" : ""
         if !text.isEmpty {
-            context += includesImage ? "Screen text from OCR (may contain mistakes):\n" + text : text
+            if let structured = layout?.evidence(text: text, hasAppDetails: !screenContext.isEmpty) {
+                context += structured
+            } else {
+                context += includesImage ? "Screen text from OCR (may contain mistakes):\n" + text : text
+            }
         }
         if !screenContext.isEmpty {
             context += """

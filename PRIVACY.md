@@ -9,13 +9,15 @@ Two optional readers use macOS Accessibility. Both start off.
 - **Read app details** checks one window under the pointer or the center of your capture. Cap compares its position and owner against the screenshot target, then checks the bounds and visibility of individual elements. It can include static text, accessibility labels and control states. Accessibility labels can differ from printed text. This reader skips text entry fields, including password fields. Visible text in a screenshot can still appear in the image or in Apple Vision results.
 - **Read open dropdown choices** reads the expanded options from the active app during pointer capture or when you run its test.
 
-Cropping removes the original app details and dropdown choices. Imported images and typed questions don’t trigger these readers.
+When text recognition is enabled, Cap uses on-device Vision and the positions of visible text to group paragraphs, separate questions and reconstruct tables. Pointer capture can identify a nearby text line. With app details enabled, Cap can match visible labels and control states to numbered text lines. These steps require no additional permissions.
+
+Cropping discards the original layout, app details and dropdown choices and analyzes the new image. Imported images and typed questions don’t trigger these readers.
 
 Cap keeps screenshot data in memory while it prepares the question or displays its source. Screen text recognition uses Apple Vision on your Mac. By default, Cap requests answers from a model running in local Ollama. General screen questions can include the recognized text, the screenshot if enabled and supported by the model, and any enabled app details, dropdown choices or instructions.
 
 ## What goes to a remote provider?
 
-- **Screen captures and imported images.** Cap shows you the recognized text, app details, dropdown choices, instructions and image before sending them. You can edit the text and instructions, crop the image, and exclude the image, app details or dropdown choices independently.
+- **Screen captures and imported images.** Cap shows you the recognized text, app details, dropdown choices, instructions and image before sending them. The prompt can include line numbers, approximate regions such as “top right”, table boundaries, a focus line and app details linked to text. The raw desktop coordinates and element rectangles stay on this Mac. To exclude these hints, open the reading order sheet and turn off **Include layout hints**. The reading order and table separators remain in the text. Editing recognized text removes positional hints. App labels and the screenshot may independently contain that text. You can edit the instructions, crop the image, and exclude the image, app details or dropdown choices independently.
 - **Typed questions.** When you press submit, your question goes directly to the selected endpoint.
 - **Connection tests.** Cap sends a synthetic question and, if enabled, a generated test image.
 

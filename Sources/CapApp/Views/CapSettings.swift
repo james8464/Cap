@@ -29,7 +29,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: terms = "startup login shortcut keyboard setup sample"
         case .guide: terms = "help example practice question calculator compare count"
         case .answers: terms = "clipboard copy paste notification sound caps lock blink light floating panel"
-        case .capture: terms = "permission screen recording accessibility image quality screenshot OCR dropdown text app details context controls review"
+        case .capture: terms = "permission screen recording accessibility image quality screenshot OCR layout tables reading order dropdown text app details context controls review"
         case .history: terms = "saved answers delete clear search"
         case .ai: terms = "AI service provider custom endpoint Ollama OpenAI Anthropic OpenCode Gemini API local"
         case .about: terms = "version diagnostic log"
@@ -298,7 +298,7 @@ struct CapSettings: View {
             Section("Captures") {
                 SettingToggle("Review local captures before answering",
                               detail: "Check or crop the image and edit recognized text.", isOn: $preferences.reviewCaptures)
-                SettingToggle("Recognize text on this Mac", detail: "Read text in screenshots and imported images with Apple Vision.",
+                SettingToggle("Recognize text on this Mac", detail: "Group text by layout. Deep analysis also checks for tables with Apple Vision on macOS 26 or later.",
                               isOn: $preferences.ocr)
                 Toggle("Include screenshot", isOn: $preferences.imageContext)
                 if !preferences.imageContext && !preferences.ocr && !(preferences.screenContext && model.accessibilityAuthorized) {

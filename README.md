@@ -42,6 +42,16 @@ Choose **New Question** (⌘N) or **Open Image…** (⌘O) from the Cap menu. Fo
 
 In **Review Capture**, drag the divider to compare the image with the recognized text. Use the crop and zoom controls below the image. You can edit the text, exclude the image, or expand the app details and dropdown choices to see what will be included. Check the destination above the text before choosing **Send & Answer** for a remote model.
 
+### Reading order, focus and tables
+
+Turn on **Settings → Capture → Recognize text on this Mac**. Cap keeps the position of each line while it groups paragraphs, separates side-by-side questions and reconstructs tables. The pointer shortcut uses the pointer’s actual position within the capture, even at a display edge. When there’s no clear match, Cap leaves the focus unset.
+
+In **Review Capture**, click **Layout…**, **Tables…** or the current focus beside **Recognized Text**. The **Reading Order** sheet lets you compare the image with numbered lines. Select a line in the image or its number in the list, then choose **Done**. Focus tells the model which question to answer. It doesn’t remove the rest of the capture. Use **Crop** to limit what’s included.
+
+- **Include layout hints** adds coarse positions, line numbers, table ranges and any focus to the prompt. Turning it off keeps the editable text in reading order. Editing the text also removes the hints and any links from app details to OCR lines.
+- Table columns are separated by tabs. A blank cell stays empty. Check row and column placement against the image, especially for merged cells, unusual fonts or irregular spacing.
+- Cap looks for aligned cells on macOS 14 and later. With **Deep analysis**, builds made with the macOS 26 SDK or later also use [Apple Vision document recognition](https://developer.apple.com/documentation/vision/recognize-tables-within-a-document) on macOS 26 or later when the text suggests a table. Cap checks the cells against the original OCR. If they disagree, or Vision takes longer than four seconds, Cap uses the geometric layout.
+
 ## Captures and answers
 
 To capture a specific Safari window even when another app has focus, use **More Capture Options → Choose a Window** in the menu bar or **Capture → Choose a Window** in Cap. Select a window by title and review its preview before answering. This action always opens review, even for local models.
@@ -50,7 +60,7 @@ The pointer shortcut takes up to 960 × 640 points around the pointer. For an ar
 
 ### Read app details
 
-For questions about an interface, turn on **Settings → Capture → Read app details** and allow Accessibility. Cap can then read labels, buttons, checkboxes, and selection states alongside the screenshot and Apple Vision text. Point at the window you want, or center the selected area on it. This also works for a window or display capture when Cap can verify the window under the center. App support varies. If Cap can’t verify the window, it continues with your other enabled sources.
+For questions about an interface, turn on **Settings → Capture → Read app details** and allow Accessibility. Cap can then read labels, buttons, checkboxes, and selection states alongside the screenshot and Apple Vision text. “Matches line” means both position and text agree. “Near line” means a caption is close to a control and could be related. Point at the window you want, or center the selected area on it. This also works for a window or display capture when Cap can verify the window under the center. App support varies. If Cap can’t verify the window, it continues with your other enabled sources.
 
 Turn on **Review local captures before answering** to see these details before local analysis. Use the review controls to exclude app details, dropdown choices, or the image, and edit the text or instructions. Crop removes both app details and choices and reads the new image. Zoom lets you check small text at actual size. Press Command–Return to submit.
 
@@ -100,6 +110,8 @@ The first command runs the local test suite. The second also tries both Ollama A
 Run `CAP_LIVE_SCREEN_TEST=1 swift test --filter ScreenContextTests` from a Mac with Screen Recording and Accessibility permissions for the test runner. This opens a short-lived test window and checks window capture, text, a selected checkbox, and exclusion of editable fields. It makes no model requests.
 
 To inspect the window layouts without launching Cap, run `CAP_UI_PREVIEWS="$PWD/evidence/hig" swift test --filter WorkspaceLayoutTests`. The tests use a bundled image and temporary preferences. The offscreen previews omit the system window controls and may omit translucent sidebar content.
+
+Run `swift test --filter 'ReadingLayoutTests|TextLayoutTests|ScreenEvidenceTests|ScreenFusionTests|DocumentReaderTests'` to check multi-column reading order, focus selection, exclusion of stale references and table reconstruction. The Vision test renders a sample grid locally and checks the blank cell, coordinates and extracted values.
 
 The included screenshot benchmark asks a counting question with an independently checked answer of **1,103,735**. The calculator tests also compare smaller cases against exhaustive enumeration. Run `swift test --filter CountingPracticeTests` for the [Guide examples, unsupported questions and number comparisons](Tests/CapCoreTests/CountingPracticeTests.swift).
 
