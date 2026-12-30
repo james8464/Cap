@@ -1,8 +1,12 @@
 # Cap
 
-Cap reads questions from your Mac screen. Point at a question and press **Control–Option–C**. For a graph or table, press **Control–Option–S** and drag around the whole problem. Check the recognised text before asking for an answer.
+Cap lets you ask about something on your Mac screen without retyping it. Point at a question and press **Control–Option–C**. If the question refers to a graph, use **Control–Option–S** and drag around both.
 
-Cap uses Ollama locally by default. A built-in calculator can solve some counting problems without calling a model. You can also type a question or open an image from the menu bar. Cap is free and needs no account.
+Before sending anything, check the text Cap picked up. A missing “no” in “no two consecutive numbers” changes the whole problem.
+
+Cap is free and needs no account. You can also type a question or open an image from the menu bar. By default, Cap uses Ollama on your Mac. For some counting questions it can calculate the answer directly. You can try that part without installing a model or giving Cap access to your screen.
+
+[First run](#first-run) · [Build from source](#build-from-source) · [Provider settings](#use-another-model-provider)
 
 ## Try a question without a model
 
@@ -42,6 +46,9 @@ Choose **New Question** (⌘N) or **Open Image…** (⌘O) from the Cap menu. Fo
 
 In **Review Capture**, drag the divider to compare the image with the recognized text. Use the crop and zoom controls below the image. You can edit the text, exclude the image, or expand the app details and dropdown choices to see what will be included. Check the destination above the text before choosing **Send & Answer** for a remote model.
 
+<details>
+<summary>How to check which part of a screenshot Cap will read</summary>
+
 ### Reading order, focus and tables
 
 Turn on **Settings → Capture → Recognize text on this Mac**. Cap keeps the position of each line while it groups paragraphs, separates side-by-side questions and reconstructs tables. The pointer shortcut uses the pointer’s actual position within the capture, even at a display edge. When there’s no clear match, Cap leaves the focus unset.
@@ -51,6 +58,8 @@ In **Review Capture**, click **Layout…**, **Tables…** or the current focus b
 - **Include layout hints** adds coarse positions, line numbers, table ranges and any focus to the prompt. Turning it off keeps the editable text in reading order. Editing the text also removes the hints and any links from app details to OCR lines.
 - Table columns are separated by tabs. A blank cell stays empty. Check row and column placement against the image, especially for merged cells, unusual fonts or irregular spacing.
 - Cap looks for aligned cells on macOS 14 and later. With **Deep analysis**, builds made with the macOS 26 SDK or later also use [Apple Vision document recognition](https://developer.apple.com/documentation/vision/recognize-tables-within-a-document) on macOS 26 or later when the text suggests a table. Cap checks the cells against the original OCR. If they disagree, or Vision takes longer than four seconds, Cap uses the geometric layout.
+
+</details>
 
 ## Captures and answers
 
