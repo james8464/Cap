@@ -52,7 +52,10 @@ final class Preferences {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         defaults.register(defaults: [
-            "deep": true, "ocr": true, "imageContext": true, "imageSize": 1600, "pulseOn": 300.0, "pulseOff": 350.0,
+            "deep": true, "ocr": true, "imageContext": true,
+            "screenContext": true, "dropdowns": true,
+            "imageSize": 2400, "imageQuality": ScreenshotQuality.high.rawValue,
+            "pulseOn": 300.0, "pulseOff": 350.0,
             "resultWindow": false, "menuBarAnswer": true, "autoCopy": true, "pulses": true
         ])
         shortcuts = defaults.data(forKey: "captureShortcuts").flatMap {
@@ -67,13 +70,13 @@ final class Preferences {
         deep = defaults.bool(forKey: "deep")
         ocr = defaults.bool(forKey: "ocr")
         imageContext = defaults.bool(forKey: "imageContext")
-        imageQuality = ScreenshotQuality(rawValue: defaults.string(forKey: "imageQuality") ?? "") ?? .standard
+        imageQuality = ScreenshotQuality(rawValue: defaults.string(forKey: "imageQuality") ?? "") ?? .high
         let on = defaults.double(forKey: "pulseOn")
         let off = defaults.double(forKey: "pulseOff")
         pulseOn = (100...900).contains(on) ? on : 300
         pulseOff = (100...1000).contains(off) ? off : 350
         let requestedSize = defaults.integer(forKey: "imageSize")
-        imageSize = [1200, 1600, 2400].contains(requestedSize) ? requestedSize : 1600
+        imageSize = [1200, 1600, 2400].contains(requestedSize) ? requestedSize : 2400
         screenContext = defaults.bool(forKey: "screenContext")
         dropdowns = defaults.bool(forKey: "dropdowns")
         reviewCaptures = defaults.bool(forKey: "reviewCaptures")

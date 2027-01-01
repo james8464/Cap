@@ -66,29 +66,38 @@ public struct TextLayout: Sendable, Equatable {
         if hasAppDetails {
             instruction += " App line references are spatial hints. Nearby text may be unrelated."
         }
-        let summary = regions.enumerated().compactMap { index, region -> String? in
-            guard index < 32 || focusLine.map(region.lines.contains) == true else { return nil }
-            return "\(region.label) · \(region.position)"
+        // Build one buffer. Dense captures previously kept one String per numbered
+        // line plus two arrays of references alive while joining the final prompt.
+        instruction.reserveCapacity(text.utf8.count + lines.count * 9 + 512)
+        func appendSummary() {
+            for (index, region) in regions.enumerated() where index < 32 || focusLine.map(region.lines.contains) == true {
+                instruction += "\n\(region.label) · \(region.position)"
+            }
         }
-        let numbered = lines.enumerated().map { "L\($0.offset + 1)│\($0.element)" }
-        var contents = [instruction]
+        func appendLines(_ range: Range<Int>) {
+            for index in range {
+                instruction += "\nL\(index + 1)│"
+                instruction.append(contentsOf: lines[index])
+            }
+        }
         if let focusLine, let target = regions.first(where: { $0.lines.contains(focusLine) }),
-           target.lines.lowerBound > 0, target.lines.upperBound <= numbered.count {
+           target.lines.lowerBound > 0, target.lines.upperBound <= lines.count {
             // A small model often answers the first question despite a line-number hint.
             // Put the focused block first without throwing away shared passages or tables.
             let range = (target.lines.lowerBound - 1)..<target.lines.upperBound
-            contents.append("TARGET — answer only the question in this region (\(target.position)):")
-            contents.append(contentsOf: numbered[range])
-            if range.count < numbered.count {
-                contents.append("Other regions for reference only. Ignore their questions.")
-                contents.append(contentsOf: summary)
-                contents.append(contentsOf: numbered[..<range.lowerBound])
-                contents.append(contentsOf: numbered[range.upperBound...])
-                contents.append("Return to the target at L\(focusLine): “\(lines[focusLine - 1].prefix(400))”")
+            instruction.append("\nTARGET — answer only the question in this region (\(target.position)):")
+            appendLines(range)
+            if range.count < lines.count {
+                instruction.append("\nOther regions for reference only. Ignore their questions.")
+                appendSummary()
+                appendLines(0..<range.lowerBound)
+                appendLines(range.upperBound..<lines.count)
+                instruction.append("\nReturn to the target at L\(focusLine): “\(lines[focusLine - 1].prefix(400))”")
             }
         } else {
-            contents += summary + numbered
+            appendSummary()
+            appendLines(lines.indices)
         }
-        return contents.joined(separator: "\n")
+        return instruction
     }
 }

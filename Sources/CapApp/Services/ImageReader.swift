@@ -70,39 +70,52 @@ struct ImageReader {
     }
 
     nonisolated static func recognizeLayout(_ image: CGImage, accurateTimeout: TimeInterval = 45) async throws -> Recognition {
-        try await firstReading(delay: .seconds(min(5, max(0, accurateTimeout)))) {
+        try await firstReading(delay: .seconds(min(30, max(0, accurateTimeout)))) {
             try await recognize(image, level: .accurate, timeout: accurateTimeout)
         } quick: {
-            try await recognize(image, level: .fast, timeout: 40)
+            try await recognize(image, level: .fast, timeout: 15)
         }
     }
 
-    // Vision may hold a shared initialization lock on the first image. Don't discard the
-    // accurate read while the lighter one starts. Warm reads never run the second request.
+    // Reserve the last 15 seconds of the 45-second budget for a backup.
+    // A quick result can lose punctuation or merge words. Keep it only as a
+    // fallback while the accurate request is still running.
     static func firstReading(delay: Duration,
                              accurate: @escaping @Sendable () async throws -> Recognition,
                              quick: @escaping @Sendable () async throws -> Recognition) async throws -> Recognition {
         try Task.checkCancellation()
-        return try await withThrowingTaskGroup(of: Recognition.self) { group in
+        return try await withThrowingTaskGroup(of: Recognition?.self) { group in
             group.addTask { try await accurate() }
             group.addTask {
                 try await Task.sleep(for: delay)
-                return try await quick()
+                return nil
             }
             defer { group.cancelAll() }
-            var empty: Recognition?
+            var startedBackup = false
+            var backup: Recognition?
             var failure: Error = RecognitionError.timeout
             while let result = await group.nextResult() {
                 try Task.checkCancellation()
                 switch result {
-                case .success(let reading):
-                    if !reading.usedFastRecognition || !reading.lines.isEmpty { return reading }
-                    empty = reading
+                case .success(.some(let reading)):
+                    if !reading.usedFastRecognition {
+                        if reading.lines.isEmpty, let backup, !backup.lines.isEmpty { return backup }
+                        return reading
+                    }
+                    backup = reading
+                case .success(nil):
+                    startedBackup = true
+                    group.addTask { try await quick() }
                 case .failure(let error):
+                    // Skip the remaining delay when accurate OCR fails early.
+                    if !startedBackup {
+                        group.cancelAll()
+                        return try await quick()
+                    }
                     failure = error
                 }
             }
-            if let empty { return empty }
+            if let backup { return backup }
             throw failure
         }
     }
@@ -118,6 +131,15 @@ struct ImageReader {
             }
         } onCancel: {
             work.cancel(CancellationError())
+        }
+    }
+
+    private static let diagramTerms = try! NSRegularExpression(
+        pattern: #"\b(graph|chart|diagram|figure|axis|geometry|table)\b"#, options: .caseInsensitive)
+
+    static func hasDiagramTerms(_ lines: [ScreenLine]) -> Bool {
+        lines.contains { line in
+            diagramTerms.firstMatch(in: line.text, range: NSRange(location: 0, length: line.text.utf16.count)) != nil
         }
     }
 

@@ -4,7 +4,7 @@
 
 Cap takes an image-only screenshot when you invoke a capture command. macOS controls Screen Recording access. Cap does not record audio or watch the screen between captures.
 
-Two optional readers use macOS Accessibility. Both start off.
+Both app readers are enabled by default. They work only with macOS Accessibility permission. You can turn either off in **Settings → Capture**. Saved choices are preserved.
 
 - **Read app details** checks one window under the pointer or the center of your capture. Cap compares its position and owner against the screenshot target, then checks the bounds and visibility of individual elements. It can include static text, accessibility labels and control states. Accessibility labels can differ from printed text. This reader skips text entry fields, including password fields. Visible text in a screenshot can still appear in the image or in Apple Vision results.
 - **Read open dropdown choices** reads the expanded options from the active app during pointer capture or when you run its test.

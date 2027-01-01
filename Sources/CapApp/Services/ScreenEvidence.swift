@@ -69,6 +69,22 @@ struct ScreenEvidence: Sendable {
         return nearest.line
     }
 
+    // Stop at the second numeric token without allocating an array of every word.
+    private static func hasNumericColumns(_ text: String) -> Bool {
+        var found = false
+        var inNumber = false
+        for character in text {
+            if character.isWhitespace {
+                inNumber = false
+            } else if !inNumber && character.isNumber {
+                if found { return true }
+                inNumber = true
+                found = true
+            }
+        }
+        return false
+    }
+
     /// Only start the heavier document pass for row-aligned cells or OCR-merged numeric columns.
     static func suggestsTable(_ lines: [ScreenLine]) -> Bool {
         guard (3...1500).contains(lines.count) else { return false }
@@ -78,7 +94,7 @@ struct ScreenEvidence: Sendable {
         var counted = false
         for line in lines.sorted(by: { $0.frame.midY < $1.frame.midY }) {
             let box = line.frame
-            if line.text.split(whereSeparator: \.isWhitespace).lazy.filter({ $0.contains(where: \.isNumber) }).prefix(2).count == 2 {
+            if hasNumericColumns(line.text) {
                 numericRows += 1
                 if numericRows >= 3 { return true }
             }

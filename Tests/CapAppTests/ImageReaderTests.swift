@@ -24,16 +24,16 @@ final class ImageReaderTests: XCTestCase {
         XCTAssertTrue(result.text.contains("divisible by 7"), result.text)
     }
 
-    func testDelayedAccurateResultSurvivesAnEmptyOrFailedQuickPass() async throws {
+    func testDelayedAccurateResultWinsEvenWhenQuickPassFinishesFirst() async throws {
         let item = ScreenLine(text: "Grid", frame: CGRect(x: 0, y: 0, width: 0.4, height: 0.2))
         let expected = ImageReader.Recognition(lines: [item], nearEdge: false, uncertainRows: false, usedFastRecognition: false)
-        for fail in [false, true] {
+        for fallback in [nil, [], [item]] as [[ScreenLine]?] {
             let reading = try await ImageReader.firstReading(delay: .zero) {
                 try await Task.sleep(for: .milliseconds(20))
                 return expected
             } quick: {
-                if fail { throw CaptureError.invalidImage }
-                return ImageReader.Recognition(lines: [], nearEdge: false, uncertainRows: false, usedFastRecognition: true)
+                guard let fallback else { throw CaptureError.invalidImage }
+                return ImageReader.Recognition(lines: fallback, nearEdge: false, uncertainRows: false, usedFastRecognition: true)
             }
             XCTAssertEqual(reading.lines, [item])
             XCTAssertFalse(reading.usedFastRecognition)
@@ -64,6 +64,43 @@ final class ImageReaderTests: XCTestCase {
         XCTAssertTrue(result.text.localizedCaseInsensitiveContains("Combinatorics"), result.text)
         XCTAssertTrue(result.text.contains("divisible by 7"), result.text)
         XCTAssertTrue(result.nearEdge)
+    }
+
+    func testDiagramDetectionIncludesWholeWordsOnly() {
+        let make: (String) -> ScreenLine = { ScreenLine(text: $0, frame: .zero) }
+        XCTAssertFalse(ImageReader.hasDiagramTerms(["photograph", "suitable", "figurative"].map(make)))
+        XCTAssertTrue(ImageReader.hasDiagramTerms(["Read", "📊 CHART!"].map(make)))
+    }
+
+    @MainActor
+    func testMaximumAndAdaptiveEncodingPreserveSourcePixels() async throws {
+        let suite = "cap.encoding.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = Preferences(defaults: defaults)
+        preferences.ocr = false
+        preferences.reviewCaptures = true
+        let model = WorkspaceModel(preferences: preferences)
+        let file = try XCTUnwrap(Bundle.module.url(forResource: "cap-benchmark-input", withExtension: "png",
+                                                  subdirectory: "Fixtures"))
+        for (expectedWidth, quality) in [(1420, 0.85), (1200, 0.55)] {
+            model.useImage(file)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+            while model.phase.busy && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(model.phase, .reviewing)
+            let original = try XCTUnwrap(model.currentImage)
+            XCTAssertEqual(original.width, 1420)
+            let jpeg = try XCTUnwrap(model.reviewedQuestion?.image)
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(jpeg as CFData, nil))
+            XCTAssertEqual(CGImageSourceCreateImageAtIndex(source, 0, nil)?.width, expectedWidth)
+            XCTAssertEqual(jpeg, try ImageReader.encode(original, longestEdge: expectedWidth, quality: quality))
+            model.cancel()
+            XCTAssertNil(model.currentImage)
+            preferences.imageSize = 1200
+            preferences.imageQuality = .smaller
+        }
     }
 
     func testRejectsInvalidJPEGParameters() throws {

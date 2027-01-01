@@ -141,7 +141,10 @@ public struct Ollama: Sendable {
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(body)
+            let encoder = JSONEncoder()
+            // JPEG base64 contains frequent slashes. JSON permits them verbatim.
+            encoder.outputFormatting = .withoutEscapingSlashes
+            request.httpBody = try encoder.encode(body)
         } else {
             request.timeoutInterval = 5
         }

@@ -7,16 +7,16 @@ final class ScreenContextTests: XCTestCase {
     private let frame = CGRect(x: -1000, y: 50, width: 600, height: 400)
 
     @MainActor
-    func testAppDetailsOptInPersistsIndependentlyOfDropdowns() throws {
+    func testAppDetailsOptOutPersistsIndependentlyOfDropdowns() throws {
         let suite = "cap.tests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = Preferences(defaults: defaults)
-        XCTAssertFalse(preferences.screenContext)
-        preferences.screenContext = true
+        XCTAssertTrue(preferences.screenContext)
+        preferences.screenContext = false
         let restored = Preferences(defaults: defaults)
-        XCTAssertTrue(restored.screenContext)
-        XCTAssertFalse(restored.dropdowns)
+        XCTAssertFalse(restored.screenContext)
+        XCTAssertTrue(restored.dropdowns)
         XCTAssertTrue(SettingsPage.capture.matches("app details"))
     }
 

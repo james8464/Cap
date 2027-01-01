@@ -301,7 +301,7 @@ public struct EndpointClient: Sendable {
                 "generationConfig": ["maxOutputTokens": limit]
             ]
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
         return request
     }
 

@@ -305,7 +305,7 @@ final class WorkspaceModel {
                 if !Task.isCancelled { onCaptureFinished?() }
             }
             phase = .capturing
-            let dropdownPID = mode == .pointer && preferences.dropdowns ? target.processID : nil
+            let dropdownPID = mode == .pointer && preferences.dropdowns && accessibilityAuthorized ? target.processID : nil
             async let dropdownChoices = Self.readDropdownOptions(processID: dropdownPID)
             let readContext = preferences.screenContext && accessibilityAuthorized
             let capture = try await captureService.capture(mode, region: region, target: target, includeContext: readContext)
@@ -771,6 +771,12 @@ final class WorkspaceModel {
         let includeImage = preferences.imageContext && endpoint?.acceptsImages != false
         let imageSize = preferences.imageSize
         let quality = preferences.imageQuality.jpeg
+        // At maximum quality a diagram cannot increase either setting. Start encoding
+        // immediately so it can finish before a potential second Vision pass.
+        let fixedQuality = imageSize == 2400 && quality == ScreenshotQuality.high.jpeg
+        async let originalJPEG: Data? = includeImage && fixedQuality ? Self.background {
+            try ImageReader.encode(image, longestEdge: imageSize, quality: quality)
+        } : nil
         let hint = hint ?? self.hint
         let lines: [ScreenLine]
         var mayBeClipped = false
@@ -805,21 +811,21 @@ final class WorkspaceModel {
         let size = CGSize(width: image.width, height: image.height)
         let bounds = screen?.bounds ?? CGRect(origin: .zero, size: size)
         let anchor = pointer ? screen?.anchor : nil
-        let grid = ScreenEvidence.suggestsTable(lines)
+        let adaptive = includeImage && !fixedQuality
+        let grid = (recognizeTables || adaptive) && ScreenEvidence.suggestsTable(lines)
         async let tables = recognizeTables && grid ? DocumentReader.tables(in: image) : []
-        async let jpeg: Data? = includeImage ? Self.background {
-            let detail = grid || lines.map(\.text).joined(separator: "\n").range(
-                of: #"\b(graph|chart|diagram|figure|axis|geometry|table)\b"#,
-                options: [.regularExpression, .caseInsensitive]) != nil
+        async let adaptiveJPEG: Data? = adaptive ? Self.background {
+            let detail = grid || ImageReader.hasDiagramTerms(lines)
             return try ImageReader.encode(image, longestEdge: detail ? max(imageSize, 2400) : imageSize,
-                                          quality: detail ? max(quality, 0.85) : quality)
+                                          quality: detail ? max(quality, ScreenshotQuality.high.jpeg) : quality)
         } : nil
         let (items, nativeTables) = try await (context, tables)
         try Task.checkCancellation()
         let evidence = await Self.background {
             ScreenEvidence(lines: lines, tables: nativeTables, imageSize: size, items: items, bounds: bounds, pointer: anchor)
         }
-        let input = try await Question(text: evidence.text, image: jpeg, choices: choices, hint: hint, pointerContext: pointer,
+        let (fixedImage, adaptiveImage) = try await (originalJPEG, adaptiveJPEG)
+        let input = Question(text: evidence.text, image: fixedImage ?? adaptiveImage, choices: choices, hint: hint, pointerContext: pointer,
                                        screenContext: evidence.appDetails, layout: evidence.layout)
         try Task.checkCancellation()
         return PreparedQuestion(input: input, mayBeClipped: mayBeClipped, needsTextReview: needsTextReview,
@@ -839,7 +845,9 @@ final class WorkspaceModel {
     }
 
     private nonisolated static func background<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async rethrows -> T {
-        let work = Task.detached(priority: .userInitiated, operation: operation)
+        let work = Task.detached(priority: .userInitiated) {
+            try autoreleasepool(invoking: operation)
+        }
         return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 

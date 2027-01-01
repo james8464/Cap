@@ -41,7 +41,13 @@ final class CapAppTests: XCTestCase {
         let preferences = Preferences(defaults: defaults)
         XCTAssertFalse(preferences.completedSetup)
         XCTAssertFalse(preferences.history)
-        XCTAssertFalse(preferences.dropdowns)
+        XCTAssertTrue(preferences.dropdowns)
+        XCTAssertTrue(preferences.screenContext)
+        XCTAssertTrue(preferences.ocr)
+        XCTAssertTrue(preferences.deep)
+        XCTAssertTrue(preferences.imageContext)
+        XCTAssertEqual(preferences.imageSize, 2400)
+        XCTAssertEqual(preferences.imageQuality, .high)
         XCTAssertTrue(preferences.endpoints.isEmpty)
         let model = WorkspaceModel(preferences: preferences)
         let data = Data(#"[{"name":"heavy","size":8000000000,"capabilities":["vision"]},{"name":"light","size":2000000000,"capabilities":["vision"]}]"#.utf8)
@@ -207,17 +213,17 @@ final class CapAppTests: XCTestCase {
         XCTAssertTrue(preferences.menuBarAnswer)
         XCTAssertFalse(preferences.notifications)
         XCTAssertFalse(preferences.history)
-        XCTAssertFalse(preferences.dropdowns)
+        XCTAssertTrue(preferences.dropdowns)
         XCTAssertFalse(preferences.reviewCaptures)
 
         preferences.completedSetup = true
         preferences.deep = false
         preferences.ocr = false
         preferences.imageContext = false
-        preferences.dropdowns = true
+        preferences.dropdowns = false
         preferences.reviewCaptures = true
-        preferences.imageSize = 2400
-        preferences.imageQuality = .high
+        preferences.imageSize = 1600
+        preferences.imageQuality = .standard
         preferences.pulseOn = 450
         preferences.pulseOff = 600
         preferences.autoCopy = false
@@ -239,10 +245,10 @@ final class CapAppTests: XCTestCase {
         XCTAssertFalse(restored.deep)
         XCTAssertFalse(restored.ocr)
         XCTAssertFalse(restored.imageContext)
-        XCTAssertTrue(restored.dropdowns)
+        XCTAssertFalse(restored.dropdowns)
         XCTAssertTrue(restored.reviewCaptures)
-        XCTAssertEqual(restored.imageSize, 2400)
-        XCTAssertEqual(restored.imageQuality, .high)
+        XCTAssertEqual(restored.imageSize, 1600)
+        XCTAssertEqual(restored.imageQuality, .standard)
         XCTAssertEqual(restored.pulseOn, 450)
         XCTAssertEqual(restored.pulseOff, 600)
         XCTAssertFalse(restored.autoCopy)
@@ -261,7 +267,7 @@ final class CapAppTests: XCTestCase {
         defaults.set(0, forKey: "pulseOn")
         defaults.set(9999, forKey: "pulseOff")
         let clamped = Preferences(defaults: defaults)
-        XCTAssertEqual(clamped.imageSize, 1600)
+        XCTAssertEqual(clamped.imageSize, 2400)
         XCTAssertEqual(clamped.pulseOn, 300)
         XCTAssertEqual(clamped.pulseOff, 350)
     }
@@ -482,8 +488,8 @@ final class CapAppTests: XCTestCase {
 
     @MainActor
     private func waitForReview(_ workspace: WorkspaceModel) async throws {
-        // Vision allows 15 seconds before falling back to editable review.
-        let deadline = ContinuousClock.now.advanced(by: .seconds(25))
+        // Allow the 45-second cold Vision deadline and the 4-second table pass.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(55))
         while workspace.phase.busy && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }

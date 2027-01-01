@@ -17,10 +17,10 @@ password.stringValue = "secure-fixture"
 let editor = NSTextField(frame: NSRect(x: 30, y: 46, width: 230, height: 26))
 editor.stringValue = "editable-fixture"
 for view in [title, option, password, editor] { window.contentView?.addSubview(view) }
-// Keep the fixture away from centered system panels. The capture service must
+// Keep the fixture below menu bar overlays and away from centered panels. The capture service must
 // reject occluded anchors, even when the test owns the underlying window.
 if let frame = NSScreen.main?.visibleFrame {
-    window.setFrameTopLeftPoint(NSPoint(x: frame.minX + 32, y: frame.maxY - 32))
+    window.setFrameOrigin(NSPoint(x: frame.minX + 32, y: frame.minY + 32))
 }
 window.animationBehavior = .none
 window.orderFrontRegardless()
