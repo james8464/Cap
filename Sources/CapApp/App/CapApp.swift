@@ -1,4 +1,7 @@
 import AppKit
+#if CAP_UPDATES
+import Sparkle
+#endif
 import UserNotifications
 
 @main
@@ -16,6 +19,9 @@ enum CapApp {
 @MainActor
 private final class CapDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private let model = WorkspaceModel()
+    #if CAP_UPDATES
+    private lazy var updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+    #endif
     private lazy var windows = CapWindows(model: model)
     private lazy var status = CapStatusMenu(model: model, windows: windows)
 
@@ -23,6 +29,12 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         NSApp.setActivationPolicy(.accessory)
         UNUserNotificationCenter.current().delegate = self
         NSApp.mainMenu = makeMainMenu()
+        NSApp.servicesProvider = self
+        DraftQuestionIntent.open = { [weak self] text in
+            guard let self, self.model.openDraft(text) else { return false }
+            self.windows.showWorkspace()
+            return true
+        }
         status.install()
         model.onReveal = { [weak self] in
             guard let self else { return }
@@ -44,6 +56,16 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         withCompletionHandler completion: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
     ) {
         completion([.banner, .list])
+    }
+
+    // Services and Shortcuts only open a draft. Never submit external input.
+    @objc func askCap(_ pasteboard: NSPasteboard, userData: String?,
+                      error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        guard let text = pasteboard.string(forType: .string), model.openDraft(text) else {
+            error.pointee = "Finish your current question first, then select up to 32,000 characters."
+            return
+        }
+        windows.showWorkspace()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -93,6 +115,13 @@ private final class CapDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         let app = NSMenu(title: "Cap")
         let settings = app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
+        #if CAP_UPDATES
+        app.addItem(withTitle: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
+                    keyEquivalent: "").target = updater
+        #endif
+        let services = NSMenu(title: "Services")
+        app.addItem(withTitle: "Services", action: nil, keyEquivalent: "").submenu = services
+        NSApp.servicesMenu = services
         app.addItem(.separator())
         app.addItem(withTitle: "Quit Cap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = app

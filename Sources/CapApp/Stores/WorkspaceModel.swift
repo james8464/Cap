@@ -29,6 +29,14 @@ final class WorkspaceModel {
 
     let preferences: Preferences
     var question = ""
+    var readingStats: ReadingStats?
+    @ObservationIgnored private let readings = ReadingCache()
+    @ObservationIgnored private var pressure: DispatchSourceMemoryPressure?
+
+    func discardCaches() {
+        readings.clear()
+        lastModelAnswer = nil
+    }
     var hint = ""
     var recognizedText = ""
     var currentImage: CGImage?
@@ -180,6 +188,12 @@ final class WorkspaceModel {
     func start() async {
         guard !started else { return }
         started = true
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            Task { @MainActor in self?.discardCaches() }
+        }
+        pressure = source
+        source.resume()
         rememberFrontmostApplication()
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -443,6 +457,14 @@ final class WorkspaceModel {
         phase = .idle
     }
 
+    func openDraft(_ text: String) -> Bool {
+        guard !phase.busy, phase != .reviewing, question.isEmpty, text.count <= 32_000,
+              !text.allSatisfy(\.isWhitespace) else { return false }
+        returnToQuestion(clear: true)
+        question = text
+        return true
+    }
+
     func ask() {
         let text = question
         let hint = hint
@@ -453,6 +475,7 @@ final class WorkspaceModel {
     }
 
     func cancel() {
+        discardCaches()
         if phase == .reviewing {
             clearWorkspace()
             phase = .idle
@@ -477,6 +500,8 @@ final class WorkspaceModel {
     }
 
     func finish() {
+        pressure?.cancel()
+        discardCaches()
         stopDropdownTest()
         cancel()
         hotKeys.stop()
@@ -505,6 +530,7 @@ final class WorkspaceModel {
     }
 
     func clearHistory() {
+        discardCaches()
         history.removeAll()
         historyStore.save(history)
     }
@@ -561,6 +587,7 @@ final class WorkspaceModel {
         let includeContext = reviewIncludesContext
         let includeChoices = reviewIncludesChoices
         let notice = feedbackNotice
+        let previousStats = readingStats
         var replacement = draft
         replacement.includeImage = includeImage
         capture(.region, replacing: replacement, onCancellation: { [weak self] in
@@ -575,6 +602,7 @@ final class WorkspaceModel {
             reviewIncludesChoices = includeChoices
             recognizedText = draft.input.text
             feedbackNotice = notice
+            readingStats = previousStats
             phase = .reviewing
             onReview?()
         })
@@ -719,13 +747,17 @@ final class WorkspaceModel {
         handleAnswer(result, input: input)
     }
 
-    private func modelForQuestion(deep: Bool) async throws -> LocalModel {
-        if let selectedModel = localModel(deep: deep) { return selectedModel }
+    private func modelForQuestion(deep: Bool, input: Question) async throws -> LocalModel {
+        func choose() -> LocalModel? {
+            guard preferences.model.isEmpty else { return localModel(deep: deep) }
+            return LocalModel.recommended(in: models, deep: deep, question: input)
+        }
+        if let selectedModel = choose() { return selectedModel }
         let available = try await ollama.models()
         try Task.checkCancellation()
         models = available
         guard !models.isEmpty else { throw InferenceError.noLocalModels }
-        guard let selectedModel = localModel(deep: deep) else { throw InferenceError.modelUnavailable }
+        guard let selectedModel = choose() else { throw InferenceError.modelUnavailable }
         connectionError = nil
         return selectedModel
     }
@@ -735,7 +767,7 @@ final class WorkspaceModel {
             let key = endpoint.auth == .none ? nil : try EndpointKeys.read(for: endpoint)
             return try await endpointClient.answer(input, profile: endpoint, key: key, deep: deep)
         }
-        let model = try await modelForQuestion(deep: deep)
+        let model = try await modelForQuestion(deep: deep, input: input)
         var digest: SHA256Digest?
         if let image = input.image {
             digest = await Self.background { SHA256.hash(data: image) }
@@ -763,6 +795,8 @@ final class WorkspaceModel {
                          pointer: Bool = false, hint: String? = nil, screen: CapturedScreen? = nil,
                          readContext: Bool = false, deep: Bool? = nil) async throws -> PreparedQuestion {
         try Task.checkCancellation()
+        let start = ContinuousClock.now
+        var hit = false, weak = 0, retries = 0
         async let context = Self.readScreenContext(readContext ? screen : nil)
         let recognizeTables = deep ?? preferences.deep
         phase = .reading
@@ -773,7 +807,7 @@ final class WorkspaceModel {
         let quality = preferences.imageQuality.jpeg
         // At maximum quality a diagram cannot increase either setting. Start encoding
         // immediately so it can finish before a potential second Vision pass.
-        let fixedQuality = imageSize == 2400 && quality == ScreenshotQuality.high.jpeg
+        let fixedQuality = !ProcessInfo.processInfo.isLowPowerModeEnabled && imageSize == 2400 && quality == ScreenshotQuality.high.jpeg
         async let originalJPEG: Data? = includeImage && fixedQuality ? Self.background {
             try ImageReader.encode(image, longestEdge: imageSize, quality: quality)
         } : nil
@@ -783,12 +817,27 @@ final class WorkspaceModel {
         var needsTextReview = false
         if ocr {
             do {
-                let recognition = try await ImageReader.recognizeLayout(image)
+                let key = await Self.background { ReadingCache.fingerprint(image) }
+                try Task.checkCancellation()
+                let recognition: ImageReader.Recognition
+                if let key, let cached = readings.lookup(key) {
+                    recognition = cached
+                    hit = true
+                } else {
+                    recognition = try await ImageReader.recognizeLayout(image)
+                    try Task.checkCancellation()
+                    if let key { readings.save(recognition, key: key) }
+                }
+                weak = recognition.weak
+                retries = hit ? 0 : recognition.retries
                 try Task.checkCancellation()
                 lines = recognition.lines
                 if recognition.uncertainRows && choices.isEmpty {
                     needsTextReview = true
                     feedbackNotice = "An answer row may be missing. Check the image and correct the text before answering."
+                } else if weak > 0 {
+                    needsTextReview = true
+                    feedbackNotice = "Some text is uncertain. Compare it with the image before answering."
                 } else if recognition.usedFastRecognition {
                     needsTextReview = true
                     feedbackNotice = "Cap used quick text recognition. Check the text against the image before answering."
@@ -828,6 +877,9 @@ final class WorkspaceModel {
         let input = Question(text: evidence.text, image: fixedImage ?? adaptiveImage, choices: choices, hint: hint, pointerContext: pointer,
                                        screenContext: evidence.appDetails, layout: evidence.layout)
         try Task.checkCancellation()
+        let elapsed = start.duration(to: .now).components
+        readingStats = ReadingStats(milliseconds: Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000),
+                                    lines: lines.count, weak: weak, retries: retries, cached: hit, bytes: input.image?.count ?? 0)
         return PreparedQuestion(input: input, mayBeClipped: mayBeClipped, needsTextReview: needsTextReview,
                                 plainContext: evidence.plainAppDetails)
     }

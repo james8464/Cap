@@ -479,7 +479,7 @@ struct CapSettings: View {
                 }
                 Toggle("Deep analysis", isOn: $preferences.deep)
                 if preferences.model.isEmpty, let chosen = model.selectedModel {
-                    SettingsDetail("Automatic uses " + chosen.name + ". Turn off Deep analysis to favor speed.")
+                    SettingsDetail("Automatic starts with " + chosen.name + " and adapts to images, tables and math. Turn off Deep analysis to favor speed.")
                 } else if !preferences.model.isEmpty && model.selectedModel == nil && !model.connecting {
                     Button("Use Automatic Selection") { preferences.model = "" }
                 }
@@ -509,6 +509,14 @@ struct CapSettings: View {
                 .padding(.vertical, 6)
             }
             Section {
+                if let stats = model.readingStats {
+                    SettingRow("Last image", detail: stats.summary) {
+                        Button("Clear") {
+                            model.discardCaches()
+                            model.readingStats = nil
+                        }.accessibilityLabel("Clear reading statistics and caches")
+                    }
+                }
                 SettingRow("Diagnostic log", detail: "View the app version, permissions, and connection status.") {
                     Button("Open") { sheet = .diagnostics }.accessibilityLabel("Open Diagnostic Log")
                 }

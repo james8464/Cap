@@ -46,3 +46,11 @@ Fresh preferences were tested in an isolated defaults suite. A clean user instal
 The `1.0 (3)` candidate passed checksum, bundle metadata, Hardened Runtime signature, and ZIP extraction checks. Both executable slices declare macOS 14. The extracted app launched on Apple silicon with macOS 27.2.1. The first benchmark import opened capture review when text recognition was unavailable. A second import recognized the text and returned **1,103,735**. The production test suite had 42 passes, including live local Ollama text, OpenAI-compatible text, and vision checks. The hosted OpenCode test was skipped.
 
 The candidate is ad-hoc signed, and Gatekeeper rejected it as a distribution artifact. This Mac has no valid Developer ID Application signing identity. Apple notarization and the post-notarization Gatekeeper assessment remain pending. The Intel executable and macOS 14 runtime were not exercised on this Mac.
+
+## Signed update channel
+
+Local builds have no updater dependency. To build a distribution with Sparkle, export `CAP_UPDATES=1`, set `CAP_UPDATE_FEED` to an HTTPS appcast URL you control, and set `CAP_UPDATE_KEY` to the base64 Ed25519 **public** key from Sparkle’s `generate_keys`. Store the private key in the signing keychain. Keep the same key pair across releases.
+
+Run the normal release script with the Developer ID and notary profile above. Use Sparkle’s `generate_appcast` on a directory containing the resulting notarized ZIP and prior releases. Verify the enclosure URLs, signatures and build numbers, then publish the archives before the appcast. Test from an older signed installation on a staging feed before production. Sparkle checks automatically and requests confirmation before installation by default. **Cap → Check for Updates** starts a manual check.
+
+Local packaging can verify the framework and metadata with a disposable public key and an invalid test feed. That does not verify a live upgrade, notarization or key continuity.

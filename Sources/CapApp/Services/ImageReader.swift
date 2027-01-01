@@ -11,6 +11,8 @@ struct ImageReader {
         let nearEdge: Bool
         let uncertainRows: Bool
         let usedFastRecognition: Bool
+        var weak = 0
+        var retries = 0
     }
 
     // Vision may skip a single-digit radio option. Infer only the rectangle to
@@ -227,9 +229,28 @@ private final class RecognitionWork: @unchecked Sendable {
         }
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try perform(handler)
-        var lines = (request.results ?? []).compactMap { observation in
-            observation.topCandidates(1).first.map { ($0.string, observation.boundingBox) }
+        let economical = ProcessInfo.processInfo.isLowPowerModeEnabled
+        var lines: [ImageReader.Line] = []
+        var weak = 0
+        var retries = 0
+        for observation in request.results ?? [] {
+            guard let first = observation.topCandidates(1).first else { continue }
+            var best = first
+            if first.confidence < 0.65, level == .accurate, retries < 4 {
+                retries += 1
+                if let alternate = try refine(image, box: observation.boundingBox, economical: economical),
+                   alternate.confidence >= max(0.8, first.confidence + 0.15),
+                   alternate.string.count >= first.string.count,
+                   alternate.string.count <= first.string.count + max(2, first.string.count / 3),
+                   first.string.filter(\.isNumber) == alternate.string.filter(\.isNumber) {
+                    best = alternate
+                }
+            }
+            if best.confidence < 0.65 { weak += 1 }
+            lines.append((best.string, observation.boundingBox))
         }
+        request.regionOfInterest = CGRect(x: 0, y: 0, width: 1, height: 1)
+        request.minimumTextHeight = 1.0 / 32
         var uncertain = false
         if let gap = ImageReader.missingRow(in: lines) {
             uncertain = true
@@ -251,8 +272,31 @@ private final class RecognitionWork: @unchecked Sendable {
             lines: lines.map { ScreenLine(text: $0.0, visionBox: $0.1) },
             nearEdge: lines.contains { !inset.contains($0.1) },
             uncertainRows: uncertain,
-            usedFastRecognition: level == .fast
+            usedFastRecognition: level == .fast, weak: weak, retries: retries
         )
+    }
+
+    private func refine(_ image: CGImage, box: CGRect, economical: Bool) throws -> VNRecognizedText? {
+        let rect = VNImageRectForNormalizedRect(box, image.width, image.height)
+        let area = CGRect(x: rect.minX, y: CGFloat(image.height) - rect.maxY,
+                          width: rect.width, height: rect.height).insetBy(dx: -4, dy: -3).integral
+        guard area.height <= 128, area.width <= 2048, let crop = image.cropping(to: area) else { return nil }
+        return try autoreleasepool {
+            guard let bitmap = CGContext(data: nil, width: crop.width * 2, height: crop.height * 2,
+                                         bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+            bitmap.interpolationQuality = .high
+            bitmap.draw(crop, in: CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+            guard let enlarged = bitmap.makeImage() else { return nil }
+            request.usesLanguageCorrection = false
+            request.preferBackgroundProcessing = economical
+            request.minimumTextHeight = 0.01
+            do { try perform(VNImageRequestHandler(cgImage: enlarged, options: [:])) }
+            catch is CancellationError { throw CancellationError() }
+            catch { return nil }
+            guard let observations = request.results, observations.count == 1 else { return nil }
+            return observations[0].topCandidates(1).first
+        }
     }
 
     private func perform(_ handler: VNImageRequestHandler) throws {

@@ -8,6 +8,8 @@ struct LayoutInspector: View {
     @Binding var selection: TextLayout?
     @State private var focus: Int?
     @State private var include: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
     private let lines: [String]
 
@@ -66,19 +68,33 @@ struct LayoutInspector: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
+        .transaction { if reduceMotion { $0.disablesAnimations = true } }
+        .onMoveCommand { direction in
+            switch direction {
+            case .up: select(max(1, (focus ?? 2) - 1))
+            case .down: select(min(lines.count, (focus ?? 0) + 1))
+            default: break
+            }
+        }
         .frame(minWidth: 640, idealWidth: 780, minHeight: 360, idealHeight: 480)
     }
 
     private var preview: some View {
         Image(image, scale: 1, label: Text("Recognized regions"))
             .resizable()
+            .accessibilityValue(focus.map { "Focused line \($0)" } ?? "No focus")
             .scaledToFit()
             .overlay {
                 Canvas { context, size in
                     let scale = CGAffineTransform(scaleX: size.width, y: size.height)
                     for region in original.regions {
                         let outline = Path(region.frame.applying(scale).insetBy(dx: -2, dy: -2))
-                        context.stroke(outline, with: .color(.accentColor.opacity(0.7)), lineWidth: 1)
+                        if contrast == .increased {
+                            context.stroke(outline, with: .color(.white), lineWidth: 5)
+                            context.stroke(outline, with: .color(.black), lineWidth: 2)
+                        } else {
+                            context.stroke(outline, with: .color(.accentColor.opacity(0.7)), lineWidth: 1)
+                        }
                     }
                     if let focus, let frame = original.frame(of: focus) {
                         let target = Path(frame.applying(scale).insetBy(dx: -2, dy: -2))

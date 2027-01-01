@@ -52,8 +52,8 @@ public struct TextLayout: Sendable, Equatable {
     }
 
     // Send coarse locations, not pixel rectangles. Bound overhead on long documents.
-    func evidence(text: String, hasAppDetails: Bool) -> String? {
-        guard !regions.isEmpty, regions.count > 1 || regions[0].isTable || focusLine != nil || hasAppDetails else { return nil }
+    func evidence(text: String, hasAppDetails: Bool, spatial: Bool = false) -> String? {
+        guard !regions.isEmpty, regions.count > 1 || spatial || regions[0].isTable || focusLine != nil || hasAppDetails else { return nil }
         let lines = text.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }
         guard regions.last?.lines.upperBound == lines.count else { return nil }
         var instruction = "Screen layout estimate. L numbers identify OCR lines, never answer choices."
@@ -65,6 +65,17 @@ public struct TextLayout: Sendable, Equatable {
         }
         if hasAppDetails {
             instruction += " App line references are spatial hints. Nearby text may be unrelated."
+        }
+        if spatial && frames.count == lines.count {
+            // Only send normalized positions with the matching image and text.
+            let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+            var labels = ""
+            for (index, frame) in frames.prefix(48).enumerated() where !frame.isEmpty && unit.contains(frame) {
+                labels += " L\(index + 1)=(\(Int((frame.midX * 100).rounded())),\(Int((frame.midY * 100).rounded())))"
+            }
+            if !labels.isEmpty {
+                instruction += "\nLabel centers in image percent (right, down from top left). Check adjacency visually:" + labels
+            }
         }
         // Build one buffer. Dense captures previously kept one String per numbered
         // line plus two arrays of references alive while joining the final prompt.

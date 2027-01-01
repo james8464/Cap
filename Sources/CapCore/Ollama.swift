@@ -16,6 +16,22 @@ public struct LocalModel: Codable, Identifiable, Equatable, Sendable {
         return candidates.min { $0.size < $1.size }
     }
 
+    public static func recommended(in models: [LocalModel], deep: Bool, question: Question,
+                                   memory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> LocalModel? {
+        let eligible = models.filter { $0.capabilities?.contains("embedding") != true || $0.capabilities?.contains("completion") == true }
+        let fitting = eligible.filter { $0.size <= Int64(memory / 3) }
+        let available = question.image == nil ? fitting : fitting.filter(\.supportsVision)
+        let reasoning = available.filter(\.supportsThinking)
+        if deep && !reasoning.isEmpty && (question.hasNotation || question.text.count > 600 ||
+            question.layout?.regions.contains(where: \.isTable) == true) {
+            return reasoning.max { $0.size < $1.size }
+        }
+        if question.image == nil, !available.isEmpty {
+            return deep ? available.max { $0.size < $1.size } : available.min { $0.size < $1.size }
+        }
+        return recommended(in: eligible, deep: deep, memory: memory)
+    }
+
     public var id: String { name }
     public var supportsVision: Bool { capabilities?.contains("vision") == true }
     public var supportsThinking: Bool { capabilities?.contains("thinking") == true }

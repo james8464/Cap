@@ -68,6 +68,11 @@ struct CaptureReviewView: View {
                 if draft.mayBeClipped {
                     Text("Part of the question may be outside the capture.")
                 }
+                if let stats = model.readingStats, stats.lines > 0, model.reviewText == draft.input.text {
+                    Label(stats.weak == 0 ? "No low-confidence lines flagged" : "Uncertain lines: \(stats.weak)",
+                          systemImage: stats.weak == 0 ? "text.viewfinder" : "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if let notice = model.feedbackNotice {
                     Text(notice).foregroundStyle(.secondary)
                 }
@@ -106,7 +111,8 @@ struct CaptureReviewView: View {
                 } else if let original = draft.input.layout, let image = model.currentImage {
                     Button(layoutLabel) { inspectingLayout = true }
                         .buttonStyle(.link)
-                        .help("Inspect reading order, tables and focus")
+                        .keyboardShortcut("l", modifiers: [.command, .shift])
+                        .help("Inspect reading order, tables and focus (⇧⌘L)")
                         .accessibilityIdentifier("capture.review.layout")
                         .sheet(isPresented: $inspectingLayout) {
                             LayoutInspector(image: image, text: draft.input.text, original: original,

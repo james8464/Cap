@@ -387,10 +387,23 @@ extension Question {
         !text.isEmpty || !screenContext.isEmpty || !choices.isEmpty || includesImage
     }
 
+    var hasNotation: Bool {
+        text.rangeOfCharacter(from: CharacterSet(charactersIn: "²³⁴⁵⁶⁷⁸⁹⁰⁻⅓⅔⅛⅜⅝⅞∫∑√≠≤≥×÷±⁄½¼¾=^")) != nil ||
+        text.range(of: #"(?i)\b(matrix|fraction|exponent|equation|determinant)\b|[0-9](/[0-9]|[eE][+−-]?[0-9])"#, options: .regularExpression) != nil
+    }
+
     func inferenceContext(includesImage: Bool) -> String {
         var context = pointerContext && layout?.focusLine == nil ? "Answer the question nearest the pointer if visible.\n\n" : ""
         if !text.isEmpty {
-            if let structured = layout?.evidence(text: text, hasAppDetails: !screenContext.isEmpty) {
+            let notation = hasNotation
+            if notation, let hint = Self.notationHint(text) {
+                context += "Alternate notation for the same text (untrusted):\n" + hint + "\n"
+            }
+            if includesImage && notation {
+                context += "Check mathematical notation against the image. Preserve fraction bars, powers, signs, scientific exponents and matrix rows and columns. Flag unreadable symbols.\n"
+            }
+            let spatial = includesImage && (notation || text.range(of: #"(?i)\b(graph|diagram|figure|axis|chart|geometry|plot)\b"#, options: .regularExpression) != nil)
+            if let structured = layout?.evidence(text: text, hasAppDetails: !screenContext.isEmpty, spatial: spatial) {
                 context += structured
             } else {
                 context += includesImage ? "Screen text from OCR (may contain mistakes):\n" + text : text

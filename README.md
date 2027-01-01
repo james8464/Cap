@@ -61,6 +61,16 @@ In **Review Capture**, click **Layout…**, **Tables…** or the current focus b
 
 </details>
 
+### Review and performance
+
+Use **Draft Question** in Shortcuts or select text in another app and choose **Services → Ask Cap**. Both open a draft for review and leave submission to you. Finish or clear any existing draft first.
+
+In capture review, press **⇧⌘L** to inspect the layout. Use the up and down arrows to change focus. The inspector exposes line selection to VoiceOver and respects Increase Contrast and Reduce Motion. Cap can include image-relative label centers for diagrams and math, and an alternate text reading of Unicode powers and fractions. The original OCR stays available for comparison. Check stacked fractions and matrix alignment against the image.
+
+Cap retries up to four uncertain lines at twice their crop resolution. If confidence remains low, it opens review. A high score cannot guarantee the reading is correct. **Settings → About → Last image** shows preparation time, line and retry counts, image payload size and OCR reuse. Preparation excludes model inference. Clear removes the counters and cached results.
+
+An exact repeat can reuse one accurate reading for 30 seconds. Changes in visible pixels invalidate the match. App details and dropdowns are read again. Low Power Mode defers JPEG preparation until after OCR and schedules optional rescans as background work. Image quality stays unchanged. Automatic local model selection considers installed capabilities, the image, question type and a memory budget. A manually selected model takes precedence.
+
 ## Captures and answers
 
 To capture a specific Safari window even when another app has focus, use **More Capture Options → Choose a Window** in the menu bar or **Capture → Choose a Window** in Cap. Select a window by title and review its preview before answering. This action always opens review, even for local models.
@@ -110,6 +120,8 @@ The script builds and opens the locally signed `dist/Cap.app`. For an optimized 
 If you have an Apple Development signing identity, set `CAP_DEVELOPMENT_SIGN_IDENTITY` to its name or fingerprint when you build. Reuse that identity for later builds so macOS can recognize the app across updates.
 
 ## Tests
+
+Run `swift test --filter ReadingCacheTests` for repeated imports, pixel changes, dense line ordering and generated 1,280 to 3,840 pixel rasters. Timings include local system load and may vary. `NotationTests` covers math, model routing and spatial hints.
 
 ```sh
 swift test

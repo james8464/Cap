@@ -112,6 +112,13 @@ verify_bundle() {
   /usr/bin/codesign --display --verbose=4 "$app" 2>&1 | grep -E 'flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' >/dev/null
 }
 
+if [[ "${CAP_UPDATES:-0}" == 1 && -n "${identity:-}" ]]; then
+  framework="$bundle/Contents/Frameworks/Sparkle.framework"
+  framework_version="$framework/Versions/Current"
+  for nested in "$framework_version"/XPCServices/*.xpc "$framework_version"/Autoupdate "$framework_version"/Updater.app "$framework"; do
+    /usr/bin/codesign --force --options runtime --preserve-metadata=entitlements "${signing[@]}" "$nested"
+  done
+fi
 /usr/bin/codesign --force --options runtime "${signing[@]}" "$bundle"
 verify_bundle "$bundle"
 

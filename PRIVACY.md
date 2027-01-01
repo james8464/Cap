@@ -33,3 +33,9 @@ Model requests use the credentials you configure. Cap rejects HTTP redirects and
 - Cap has no account, analytics service, or developer-operated inference server. Local diagnostic logs record operational events.
 
 You can withdraw Screen Recording, Accessibility, and notification permissions in macOS System Settings.
+
+## Temporary readings and updates
+
+Cap may keep one accurate OCR result and its pixel digest in RAM for 30 seconds after recognition, with at most 1,500 lines and 256 KiB of text. The cache holds no screenshot. Cancellation, clearing history or reading statistics, memory pressure and quitting clear both OCR and model answer caches. Clearing caches leaves an active draft intact. The last reading statistics contain counts, timings and byte size only.
+
+Services and Shortcuts place text into a draft. Sending the draft uses your selected provider. Local builds omit Sparkle. Update-enabled builds periodically request the configured HTTPS feed, which exposes the network address and standard request metadata to its host. Update requests do not include screen contents or questions.

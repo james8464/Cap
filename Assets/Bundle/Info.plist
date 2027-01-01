@@ -17,7 +17,14 @@
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>5</string>
+    <key>NSServices</key>
+    <array><dict>
+        <key>NSMenuItem</key><dict><key>default</key><string>Ask Cap</string></dict>
+        <key>NSMessage</key><string>askCap</string>
+        <key>NSPortName</key><string>Cap</string>
+        <key>NSSendTypes</key><array><string>public.utf8-plain-text</string></array>
+    </dict></array>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>
